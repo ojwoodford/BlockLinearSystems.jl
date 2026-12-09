@@ -13,6 +13,11 @@ const PRODUCT_STATIC_MAX = 32
 # otherwise the run-time loop serves it. A starting value, not yet measured (rules.md 26): BM2's break-even was 2 blocks
 # per pair for `A x` and 4 for `Aᵀ u`.
 const PRODUCT_SHORT_RUN = 4
+# The default `min_work` of a SparseBlockLinearSystem: the stored entries (`length(data)`) from which its products
+# thread. Measured on the Jacobian shape, 4 threads against 1, Julia 1.10 and 1.13 (M4 of the block products): `A x`,
+# `Aᵀ u` and the block diagonal were faster threaded at every size from 1 800 entries (the block diagonal on 1.10 from
+# 3 600), at break-even at 1 800, slower at 900.
+const PRODUCT_MIN_WORK = 3600
 
 # A pair (run of own blocks, run of the other side's blocks) of a segment: one dynamically dispatched call of a kernel
 # static in both block sizes, `vown` and `vother` (`Val`s, held as `Any` so that the call dispatches on them and

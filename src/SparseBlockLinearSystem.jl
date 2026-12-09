@@ -20,7 +20,7 @@ struct SparseBlockLinearSystem{T}
     min_work::Int                                               # Stored entries below which the products run serially
     plan::ProductPlan                                           # The products' plan, built on the first product
 
-    function SparseBlockLinearSystem{T}(nnzvals::Integer, indicestransposed::SparseArrays.SparseMatrixCSC{Int, Int}, rowblocksizes::BlockRLE{BlockSize, Int}, colblocksizes::BlockRLE{BlockSize, Int}=rowblocksizes; nchunks::Integer=1, min_work::Integer=DEFAULT_MIN_WORK) where T
+    function SparseBlockLinearSystem{T}(nnzvals::Integer, indicestransposed::SparseArrays.SparseMatrixCSC{Int, Int}, rowblocksizes::BlockRLE{BlockSize, Int}, colblocksizes::BlockRLE{BlockSize, Int}=rowblocksizes; nchunks::Integer=1, min_work::Integer=PRODUCT_MIN_WORK) where T
         check_threading_keywords(nchunks, min_work)
         # Block sizes are already validated (1 to MAX_BLOCK_DIM) by the BlockRLE constructor
         sumrbs = Int(sum(rowblocksizes))
@@ -31,7 +31,7 @@ struct SparseBlockLinearSystem{T}
         return new{T}(zeros(T, nnzvals), indices, it, rowblocksizes, colblocksizes, sumrbs, sumcbs, Int(nchunks), Int(min_work), ProductPlan())
     end
 
-    function SparseBlockLinearSystem{T}(data::Vector{T}, indices::SparseArrays.SparseMatrixCSC{Int, Int}, indicestransposed::SparseArrays.SparseMatrixCSC{Int, Int}, rowblocksizes::BlockRLE{BlockSize, Int}, colblocksizes::BlockRLE{BlockSize, Int}, m::Integer, n::Integer; nchunks::Integer=1, min_work::Integer=DEFAULT_MIN_WORK) where T
+    function SparseBlockLinearSystem{T}(data::Vector{T}, indices::SparseArrays.SparseMatrixCSC{Int, Int}, indicestransposed::SparseArrays.SparseMatrixCSC{Int, Int}, rowblocksizes::BlockRLE{BlockSize, Int}, colblocksizes::BlockRLE{BlockSize, Int}, m::Integer, n::Integer; nchunks::Integer=1, min_work::Integer=PRODUCT_MIN_WORK) where T
         check_threading_keywords(nchunks, min_work)
         m == sum(rowblocksizes) || throw(DimensionMismatch("m = $m, but the row block sizes sum to $(Int(sum(rowblocksizes)))"))
         n == sum(colblocksizes) || throw(DimensionMismatch("n = $n, but the column block sizes sum to $(Int(sum(colblocksizes)))"))
@@ -43,14 +43,14 @@ struct SparseBlockLinearSystem{T}
         new{T}(data, A.indices, A.indicestransposed, A.rowblocksizes, A.columnblocksizes, A.m, A.n, A.nchunks, A.min_work, A.plan)
 end
 
-function SparseBlockLinearSystem{T}(nnzvals::Integer, indicestransposed::SparseArrays.SparseMatrixCSC{Int, Int}, rowblocksizes::AbstractVector{<:Integer}, colblocksizes::AbstractVector{<:Integer}=rowblocksizes; nchunks::Integer=1, min_work::Integer=DEFAULT_MIN_WORK) where T
+function SparseBlockLinearSystem{T}(nnzvals::Integer, indicestransposed::SparseArrays.SparseMatrixCSC{Int, Int}, rowblocksizes::AbstractVector{<:Integer}, colblocksizes::AbstractVector{<:Integer}=rowblocksizes; nchunks::Integer=1, min_work::Integer=PRODUCT_MIN_WORK) where T
     check_threading_keywords(nchunks, min_work)
     rbs = as_block_rle(rowblocksizes)
     cbs = rowblocksizes === colblocksizes ? rbs : as_block_rle(colblocksizes)
     return SparseBlockLinearSystem{T}(nnzvals, indicestransposed, rbs, cbs; nchunks, min_work)
 end
 
-function SparseBlockLinearSystem{T}(sparsity::SparseArrays.SparseMatrixCSC{Bool, Int}, rowblocksizes, colblocksizes=rowblocksizes; transposed::Bool=false, nchunks::Integer=1, min_work::Integer=DEFAULT_MIN_WORK) where T
+function SparseBlockLinearSystem{T}(sparsity::SparseArrays.SparseMatrixCSC{Bool, Int}, rowblocksizes, colblocksizes=rowblocksizes; transposed::Bool=false, nchunks::Integer=1, min_work::Integer=PRODUCT_MIN_WORK) where T
     check_threading_keywords(nchunks, min_work)
     rbs = as_block_rle(rowblocksizes)
     cbs = rowblocksizes === colblocksizes ? rbs : as_block_rle(colblocksizes)
@@ -74,11 +74,11 @@ function SparseBlockLinearSystem{T}(sparsity::SparseArrays.SparseMatrixCSC{Bool,
     return SparseBlockLinearSystem{T}(start - 1, indicestransposed, rbs, cbs; nchunks, min_work)
 end
 
-function SparseBlockLinearSystem{T}(tp::TransposedPattern, rowblocksizes, colblocksizes=rowblocksizes; nchunks::Integer=1, min_work::Integer=DEFAULT_MIN_WORK) where T
+function SparseBlockLinearSystem{T}(tp::TransposedPattern, rowblocksizes, colblocksizes=rowblocksizes; nchunks::Integer=1, min_work::Integer=PRODUCT_MIN_WORK) where T
     return SparseBlockLinearSystem{T}(tp.pattern, rowblocksizes, colblocksizes; transposed=true, nchunks, min_work)
 end
 
-function SparseBlockLinearSystem{T}(blockcoords::AbstractVector{<:Tuple{Integer, Integer}}, rowblocksizes, colblocksizes=rowblocksizes; nchunks::Integer=1, min_work::Integer=DEFAULT_MIN_WORK) where T
+function SparseBlockLinearSystem{T}(blockcoords::AbstractVector{<:Tuple{Integer, Integer}}, rowblocksizes, colblocksizes=rowblocksizes; nchunks::Integer=1, min_work::Integer=PRODUCT_MIN_WORK) where T
     check_threading_keywords(nchunks, min_work)
     rbs = as_block_rle(rowblocksizes)
     cbs = rowblocksizes === colblocksizes ? rbs : as_block_rle(colblocksizes)
@@ -88,7 +88,7 @@ function SparseBlockLinearSystem{T}(blockcoords::AbstractVector{<:Tuple{Integer,
     return SparseBlockLinearSystem{T}(sparsity, rbs, cbs; transposed=false, nchunks, min_work)
 end
 
-function SparseBlockLinearSystem{T}(data::Vector{T}, indices, indicestransposed, rowblocksizes, colblocksizes, m, n; nchunks::Integer=1, min_work::Integer=DEFAULT_MIN_WORK) where T
+function SparseBlockLinearSystem{T}(data::Vector{T}, indices, indicestransposed, rowblocksizes, colblocksizes, m, n; nchunks::Integer=1, min_work::Integer=PRODUCT_MIN_WORK) where T
     check_threading_keywords(nchunks, min_work)
     rbs = as_block_rle(rowblocksizes)
     cbs = rowblocksizes === colblocksizes ? rbs : as_block_rle(colblocksizes)

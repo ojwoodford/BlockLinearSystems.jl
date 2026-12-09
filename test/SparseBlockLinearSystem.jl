@@ -285,7 +285,7 @@ end
     plans = Any[]
     for make in makes
         A = make((;))
-        @test A.nchunks == 1 && A.min_work == BlockLinearSystems.DEFAULT_MIN_WORK
+        @test A.nchunks == 1 && A.min_work == BlockLinearSystems.PRODUCT_MIN_WORK == 3600
         @test A.plan isa BlockLinearSystems.ProductPlan
         @test A.indicestransposed == S.indicestransposed && length(A.data) == length(S.data)
         B = make((nchunks=3, min_work=0))

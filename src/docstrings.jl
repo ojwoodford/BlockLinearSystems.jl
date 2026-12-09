@@ -1,9 +1,9 @@
 """
-    SparseBlockLinearSystem{T}(sparsitytransposed::SparseMatrixCSC{Bool, Int}, rowblocksizes, colblocksizes=rowblocksizes; transposed=false, nchunks=1, min_work=4096)
-    SparseBlockLinearSystem{T}(::TransposedPattern, rowblocksizes, colblocksizes=rowblocksizes; nchunks=1, min_work=4096)
-    SparseBlockLinearSystem{T}(blockcoords::AbstractVector{<:Tuple{Integer, Integer}}, rowblocksizes, colblocksizes=rowblocksizes; nchunks=1, min_work=4096)
-    SparseBlockLinearSystem{T}(nnzvals, indicestransposed, rowblocksizes, colblocksizes=rowblocksizes; nchunks=1, min_work=4096)
-    SparseBlockLinearSystem{T}(data, indices, indicestransposed, rowblocksizes, colblocksizes, m, n; nchunks=1, min_work=4096)
+    SparseBlockLinearSystem{T}(sparsitytransposed::SparseMatrixCSC{Bool, Int}, rowblocksizes, colblocksizes=rowblocksizes; transposed=false, nchunks=1, min_work=3600)
+    SparseBlockLinearSystem{T}(::TransposedPattern, rowblocksizes, colblocksizes=rowblocksizes; nchunks=1, min_work=3600)
+    SparseBlockLinearSystem{T}(blockcoords::AbstractVector{<:Tuple{Integer, Integer}}, rowblocksizes, colblocksizes=rowblocksizes; nchunks=1, min_work=3600)
+    SparseBlockLinearSystem{T}(nnzvals, indicestransposed, rowblocksizes, colblocksizes=rowblocksizes; nchunks=1, min_work=3600)
+    SparseBlockLinearSystem{T}(data, indices, indicestransposed, rowblocksizes, colblocksizes, m, n; nchunks=1, min_work=3600)
 
 Cache-friendly block-sparse matrix storing each non-zero block contiguously in column-major order within a flat `data::Vector{T}` buffer.
 
@@ -14,7 +14,7 @@ The block sparsity pattern is provided transposed (`sparsitytransposed` has size
   serially. With `nchunks > 1`, `Aᵀ u` keeps `nchunks - 1` accumulators of `n` values each (`n` the number of
   columns), made by its first product.
 - `min_work`: the number of stored entries (`length(data)`) below which the products run serially even with
-  `nchunks > 1`.
+  `nchunks > 1`. The default, 3600, was measured on Jacobian-shaped systems (4 threads against 1).
 
 `nchunks < 1` or `min_work < 0` is an `ArgumentError`. The products thread through Polyester, a weak dependency, as
 the elimination's kernels do.
