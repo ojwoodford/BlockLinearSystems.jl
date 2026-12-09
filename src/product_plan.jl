@@ -7,11 +7,14 @@
 # blocks), the stored blocks of that block, by the other side's block, with each stored block's start in `data`.
 
 # Static kernels serve block sizes up to this in each dimension; a larger size is served by the run-time loop. BM1
-# (improvements.md item 20) measured static kernels to 32 and no further.
+# (improvements.md item 20) measured static kernels to 32 and no further; M1 of the block products found that static
+# kernels up to 32 never lose more than 13 % to the run-time loop in the products and mostly win (Julia 1.10, 1.13).
+# The block diagonal's static loop (above its SMatrix cut-off) does lose, by up to 32 % at 12-20 × 6 and 16 × 16.
 const PRODUCT_STATIC_MAX = 32
 # Per-run dispatch serves a segment of a run when its stored blocks number at least this many times its pairs;
-# otherwise the run-time loop serves it. A starting value, not yet measured (rules.md 26): BM2's break-even was 2 blocks
-# per pair for `A x` and 4 for `Aᵀ u`.
+# otherwise the run-time loop serves it. Measured (M1 of the block products, rows of 2 and 3 alternating in runs of L,
+# Julia 1.10 and 1.13): per run starts to win at 4-6 blocks per pair for `A x` and 3-4 for `Aᵀ u` (then a column-block
+# loop); at 4 it wins in three of the four cases.
 const PRODUCT_SHORT_RUN = 4
 # The default `min_work` of a SparseBlockLinearSystem: the stored entries (`length(data)`) from which its products
 # thread. Measured on the Jacobian shape, 4 threads against 1, Julia 1.10 and 1.13 (M4 of the block products): `A x`,

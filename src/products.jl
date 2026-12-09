@@ -389,7 +389,8 @@ LinearAlgebra.mul!(y::AbstractVector, W::TransposedBlockSystem, u::AbstractVecto
 # ------------------------------------------------------------------------------------------------------------------
 
 # The static form of the block diagonal's kernel for an R × C block: an SMatrix up to this many entries, the static
-# loop above. A starting value, not yet measured (rules.md 26): `Aᵀ u`'s cut-off.
+# loop above. Measured (M1 of the block products, Julia 1.10 and 1.13): the SMatrix form wins up to 36 entries (6 × 6),
+# is mixed at 48-49 and loses above.
 const GRAM_SMATRIX_MAX = 36
 
 # D[o:] += the upper triangle of BᵀB, B the R × C block at data[s:], in Tw (column dots, @simd over rows)
