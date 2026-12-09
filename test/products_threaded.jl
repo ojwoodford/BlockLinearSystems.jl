@@ -1,6 +1,6 @@
 using Test, Random, LinearAlgebra
 using BlockLinearSystems
-using BlockLinearSystems: use_threads   # internal names
+using BlockLinearSystems: use_threads, gram_diagonal_blocks!   # internal names
 using Polyester   # the products thread only with Polyester loaded
 include("fixtures/load.jl")
 using Main.ProductFixtures, Main.AllocFixtures
@@ -26,6 +26,9 @@ rethread(A; kw...) = SparseBlockLinearSystem{eltype(A)}(copy(A.data), A.indices,
         @test rel_ok(y, α * M * x + β * y0, Float64) && rel_ok(z, α * M' * u + β * z0, Float64)
         @test rel_ok(y, mul!(copy(y0), S, x, α, β), Float64) && rel_ok(z, mul!(copy(z0), S', u, α, β), Float64)
     end
+    D = gram_diagonal_blocks!(zeros(sum(abs2, cs)), A)
+    @test rel_ok(D, gram_reference(A), Float64) && rel_ok(D, gram_diagonal_blocks!(zeros(length(D)), S), Float64)
+    @test threaded_allocs_ok(warm_allocs(alloc_gram, D, A))
     for side in (A.plan.rows, A.plan.cols)
         k = length(side.chunks)
         @test 1 <= k <= nt
@@ -43,6 +46,8 @@ rethread(A; kw...) = SparseBlockLinearSystem{eltype(A)}(copy(A.data), A.indices,
     H = rethread(A; nchunks=nt, min_work=typemax(Int))
     @test rel_ok(mul!(zeros(m), H, x), M * x, Float64)
     @test warm_allocs(alloc_mul, zeros(m), H, x) == 0
+    @test rel_ok(gram_diagonal_blocks!(zeros(length(D)), H), D, Float64)
+    @test warm_allocs(alloc_gram, D, H) == 0
 end
 
 @testset "Threaded products: more chunks than blocks, $(Threads.nthreads()) threads" begin

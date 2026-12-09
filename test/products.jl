@@ -1,6 +1,6 @@
 using Test, Random, LinearAlgebra, SparseArrays, Krylov
 using BlockLinearSystems
-using BlockLinearSystems: mulblocks!, multrsp!, TransposedBlockSystem, ProductPlan, PRODUCT_SHORT_RUN, PRODUCT_STATIC_MAX   # internal names
+using BlockLinearSystems: mulblocks!, multrsp!, gram_diagonal_blocks!, factor_diagonal_blocks!, solve_diagonal_blocks!, TransposedBlockSystem, ProductPlan, PRODUCT_SHORT_RUN, PRODUCT_STATIC_MAX   # internal names
 include("fixtures/load.jl")
 using Main.ProductFixtures, Main.AllocFixtures
 
@@ -31,7 +31,17 @@ const ALPHA_BETA = ((2.5, 0), (-1, 1), (0.5, -2), (0, 3))
     @test mul!(y, A, x) === y
     @test mulblocks!(zeros(m), A, x, true, false) == y
     @test multrsp!(zeros(n), A, u, true, false) == mul!(zeros(n), A', u)
+    # The block diagonal of AᵀA: each block exactly symmetric
+    D = gram_diagonal_blocks!(fill(NaN, sum(abs2, cs)), A)
+    @test rel_ok(D, gram_reference(A), Float64)
+    o = 0
+    for d in cs
+        B = reshape(D[o + 1:o + d^2], d, d)
+        @test B == B'
+        o += d^2
+    end
     # Warm products allocate nothing
+    @test warm_allocs(alloc_gram, D, A) == 0
     @test warm_allocs(alloc_mul, zeros(m), A, x) == 0
     @test warm_allocs(alloc_mul5, zeros(m), A, x, 0.5, -2) == 0
     @test warm_allocs(alloc_mul, zeros(n), A', u) == 0
@@ -134,6 +144,44 @@ end
     @test_throws DimensionMismatch("y has length 4, expected 5") mul!(zeros(4), A', zeros(5))
     @test_throws DimensionMismatch("u has length 4, expected 5") mul!(zeros(5), A', zeros(4))
     @test_throws DimensionMismatch("u has length 6, expected 5") mul!(zeros(5), A', zeros(6), 1, 0)
+end
+
+@testset "The block diagonal of AᵀA" begin
+    rng = Xoshiro(17)
+    pats = Dict(p[1] => p for p in product_patterns())
+    # A column block with no stored block gives a zero block
+    _, rs, cs, coords = pats["a row block and a column block with no stored block"]
+    A = random_system(rng, coords, rs, cs)
+    D = gram_diagonal_blocks!(fill(NaN, 28), A)
+    @test all(iszero, D[13:16]) && all(!iszero, D[1:12]) && rel_ok(D, gram_reference(A), Float64)
+    # A Float32 system into a Float64 D: each contribution in Float64, so as accurate as from Float64 data
+    _, rs, cs, coords = pats["two sizes in long runs"]
+    A32 = random_system(rng, coords, rs, cs; T=Float32)
+    D = gram_diagonal_blocks!(zeros(sum(abs2, cs)), A32)
+    @test rel_ok(D, gram_reference(A32), Float64)
+    @test rel_ok(gram_diagonal_blocks!(zeros(Float32, sum(abs2, cs)), A32), gram_reference(A32), Float32)
+    # A contiguous view as D
+    Db = fill(-1.0, sum(abs2, cs) + 4)
+    Dv = view(Db, 3:length(Db) - 2)
+    @test gram_diagonal_blocks!(Dv, A32) === Dv && Dv == D && Db[[1, 2, end - 1, end]] == fill(-1.0, 4)
+    @test warm_allocs(alloc_gram, Dv, A32) == 0
+    # The block-Jacobi preconditioner: factor_diagonal_blocks! then solve_diagonal_blocks! agree with a dense Cholesky
+    # solve of the block diagonal (the Jacobian shape: every block positive definite)
+    _, rs, cs, coords = pats["Jacobian"]
+    A = random_system(rng, coords, rs, cs)
+    D = gram_diagonal_blocks!(zeros(sum(abs2, cs)), A)
+    G = Matrix(A)' * Matrix(A)
+    Bd = zeros(size(G))
+    o = 0
+    for d in cs
+        Bd[o + 1:o + d, o + 1:o + d] = G[o + 1:o + d, o + 1:o + d]
+        o += d
+    end
+    @test factor_diagonal_blocks!(D, cs)
+    v = randn(rng, size(A, 2))
+    @test rel_ok(solve_diagonal_blocks!(similar(v), D, cs, v), cholesky(Symmetric(Bd)) \ v, Float64)
+    # Errors
+    @test_throws DimensionMismatch("D has length 3, expected $(sum(abs2, cs))") gram_diagonal_blocks!(zeros(3), A)
 end
 
 @testset "Products: the plan is built once and shared by copies" begin

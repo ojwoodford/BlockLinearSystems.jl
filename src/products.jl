@@ -1,5 +1,5 @@
-# Block products of a SparseBlockLinearSystem: `y = α A x + β y` (mulblocks!) and `y = α Aᵀ u + β y` (multrsp!), the
-# kernels of iterative solvers, and their public face, LinearAlgebra.mul! on the system and on the wrapper that
+# Block products of a SparseBlockLinearSystem: `y = α A x + β y` (mulblocks!), `y = α Aᵀ u + β y` (multrsp!) and the
+# block diagonal of `AᵀA` (gram_diagonal_blocks!), the kernels of iterative solvers, and their public face, LinearAlgebra.mul! on the system and on the wrapper that
 # `adjoint` and `transpose` return. The products are of the stored blocks. They follow the system's plan
 # (product_plan.jl): each side of it is a list of chunks, each chunk writes only its own entries of `y`, setting them
 # to `β y` first and then adding its blocks' products, so the chunks run on threads without races (threaded as the
@@ -185,13 +185,13 @@ function rows_side(A::SparseBlockLinearSystem)
     side = A.plan.rows
     side === nothing || return side
     it = A.indicestransposed
-    return A.plan.rows = build_product_side(A.rowblocksizes, A.columnblocksizes, it.colptr, it.rowval, A.nchunks)
+    return A.plan.rows = build_product_side(A.rowblocksizes, A.columnblocksizes, it.colptr, it.rowval, A.nchunks, false)
 end
 function cols_side(A::SparseBlockLinearSystem)
     side = A.plan.cols
     side === nothing || return side
     ix = A.indices
-    return A.plan.cols = build_product_side(A.columnblocksizes, A.rowblocksizes, ix.colptr, ix.rowval, A.nchunks)
+    return A.plan.cols = build_product_side(A.columnblocksizes, A.rowblocksizes, ix.colptr, ix.rowval, A.nchunks, true)
 end
 
 # y[rng] = β y[rng]; with β == 0, zero without reading y (so that a NaN in y is overwritten)
@@ -326,3 +326,115 @@ LinearAlgebra.mul!(y::AbstractVector, A::SparseBlockLinearSystem{<:Real}, x::Abs
 LinearAlgebra.mul!(y::AbstractVector, W::TransposedBlockSystem, u::AbstractVector) = multrsp!(y, W.parent, u, true, false)
 LinearAlgebra.mul!(y::AbstractVector, W::TransposedBlockSystem, u::AbstractVector, α::Number, β::Number) =
     multrsp!(y, W.parent, u, α, β)
+
+# ------------------------------------------------------------------------------------------------------------------
+# The block diagonal of AᵀA
+# ------------------------------------------------------------------------------------------------------------------
+
+# The static form of the block diagonal's kernel for an R × C block: an SMatrix up to this many entries, the static
+# loop above. A starting value, not yet measured (rules.md 26): `Aᵀ u`'s cut-off.
+const GRAM_SMATRIX_MAX = 36
+
+# D[o:] += the upper triangle of BᵀB, B the R × C block at data[s:], in Tw (column dots, @simd over rows)
+@inline function gram_block!(::LoopForm, ::Type{Tw}, D, o::Int, data, s::Int, R, C) where Tw
+    r0, c0 = dimval(R), dimval(C)
+    @inbounds for col in 0:c0 - 1
+        bc = s + col * r0
+        for row in 0:col
+            br = s + row * r0
+            acc = zero(Tw)
+            @simd for r in 0:r0 - 1
+                acc = muladd(Tw(data[br + r]), Tw(data[bc + r]), acc)
+            end
+            D[o + col * c0 + row] += acc
+        end
+    end
+    return nothing
+end
+
+# D[o:] += the upper triangle of Σₖ BₖᵀBₖ over the stored blocks k1:k2 of one column block
+@inline function gram_segment!(::SMatrixForm, ::Type{Tw}, D, o, data, nz, k1, k2, sR::StaticInt{R}, sC::StaticInt{C}) where {Tw, R, C}
+    acc = zero(SMatrix{C, C, Tw, C * C})
+    @inbounds for k in k1:k2
+        B = load_smatrix(Tw, data, nz[k], sR, sC)
+        acc += B' * B
+    end
+    @inbounds for col in 1:C, row in 1:col
+        D[o + (col - 1) * C + row - 1] += acc[row, col]
+    end
+    return nothing
+end
+@inline function gram_segment!(::LoopForm, ::Type{Tw}, D, o, data, nz, k1, k2, sR::StaticInt, sC::StaticInt) where Tw
+    @inbounds for k in k1:k2
+        gram_block!(LoopForm(), Tw, D, o, data, nz[k], sR, sC)
+    end
+    return nothing
+end
+
+# The per-run kernel of the block diagonal, on the cols side: own blocks are column blocks (C columns), the other
+# side's are row blocks (R rows); `call.yoff` is the offset of D in `Dk`
+@noinline function run_gram!(::Val{C}, ::Val{R}, p::RunPair, call::ProductCall{Tw}, Dk, data, nz, dstarts) where {C, R, Tw}
+    sR, sC = static(R), static(C)
+    segs = p.segs
+    @inbounds for q in 1:3:length(segs)
+        j, k1, k2 = segs[q], segs[q + 1], segs[q + 2]
+        gram_segment!(kernel_form(Val(GRAM_SMATRIX_MAX), sR, sC), Tw, Dk, call.yoff + dstarts[j], data, nz, k1, k2, sR, sC)
+    end
+    return nothing
+end
+
+# The run-time item `blocks` (column blocks) of the block diagonal
+function loop_gram!(D, A::SparseBlockLinearSystem, side::ProductSide, blocks::UnitRange{Int}, ::Type{Tw}) where Tw
+    ix = A.indices
+    ptr, idx, nz = ix.colptr, ix.rowval, ix.nzval
+    rb, cb, data = A.rowblocksizes, A.columnblocksizes, A.data
+    @inbounds for j in blocks
+        C, o = cb[j], side.dstarts[j]
+        for k in ptr[j]:ptr[j + 1] - 1
+            gram_block!(LoopForm(), Tw, D, o, data, nz[k], rb[idx[k]], C)
+        end
+    end
+    return nothing
+end
+
+# One chunk of the block diagonal: its blocks of D zeroed, its items' upper triangles added, then each block's upper
+# triangle mirrored into its lower (as reduced_diagonal_blocks! does)
+function gram_chunk!(D, Dk, A::SparseBlockLinearSystem, side::ProductSide, chunk::ProductChunk, call::ProductCall{Tw}) where Tw
+    dstarts = side.dstarts
+    @inbounds for i in dstarts[first(chunk.blocks)]:dstarts[last(chunk.blocks) + 1] - 1
+        D[i] = zero(eltype(D))
+    end
+    for p in chunk.pairs
+        run_gram!(p.vown, p.vother, p, call, Dk, A.data, A.indices.nzval, dstarts)   # dynamic dispatch, once per pair
+    end
+    for blocks in chunk.loops
+        loop_gram!(D, A, side, blocks, Tw)
+    end
+    cb = A.columnblocksizes
+    @inbounds for j in chunk.blocks
+        d, o = cb[j], dstarts[j]
+        for col in 1:d, row in col + 1:d
+            D[o + (col - 1) * d + row - 1] = D[o + (row - 1) * d + col - 1]
+        end
+    end
+    return nothing
+end
+
+# gram_diagonal_blocks!(D, A) -> D: the block diagonal of AᵀA, one full d_b × d_b block per column block b (the sum
+# over its stored blocks A_kb of A_kbᵀ A_kb), stored column-major one after another in `D`, as
+# factor_diagonal_blocks! and solve_diagonal_blocks! take them. A column block with no stored block gives a zero
+# block. Each contribution is computed in promote_type(T, Float64) and added into D in D's element type.
+function gram_diagonal_blocks!(D::AbstractVector, A::SparseBlockLinearSystem{T}) where T
+    cb = A.columnblocksizes
+    len = sum(k -> runlength(cb, k) * runblocksize(cb, k)^2, 1:nruns(cb); init=0)
+    length(D) == len || throw(DimensionMismatch("D has length $(length(D)), expected $len"))
+    Base.require_one_based_indexing(D)
+    side = cols_side(A)
+    Dk, doff = kernel_array(D)
+    call = set_call!(side, promote_type(T, Float64), true, doff, 0)
+    chunks = side.chunks
+    foreach_index(length(chunks), use_threads(length(chunks), length(A.data), A.min_work)) do c
+        @inbounds gram_chunk!(D, Dk, A, side, chunks[c], call)
+    end
+    return D
+end

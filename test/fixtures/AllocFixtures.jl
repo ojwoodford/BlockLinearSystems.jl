@@ -5,7 +5,7 @@ module AllocFixtures
 using BlockLinearSystems, LinearAlgebra
 using BlockLinearSystems: reset_schur_dense!, reset_schur_sparse!, reduce_schur_dense!, reduce_schur_sparse!, backsubstitute!, reduce_qr!, reduced_mul!, reduced_tmul!, reduced_residual!, reduced_jacobian!, reduced_normal_dense!, reduced_normal_sparse!, reduced_diagonal_blocks!, jtr!, jtj_diag!, jtj_quadform   # internal: the kernels, withdrawn from the exports by EL6
 
-export threaded_allocs_ok, allocs_dot, alloc_mul, alloc_mul5, warm_allocs, with_min_work, alloc_backsubstitute_qr, alloc_backsubstitute_schur, alloc_jtj_diag, alloc_jtj_quadform, alloc_jtr, alloc_reduce_qr, alloc_reduce_schur_dense, alloc_reduce_schur_sparse, alloc_reduced_diagonal_blocks, alloc_reduced_jacobian, alloc_reduced_mul, alloc_reduced_normal_dense, alloc_reduced_normal_sparse, alloc_reduced_residual, alloc_reduced_tmul, alloc_reset_schur_dense, alloc_reset_schur_sparse
+export threaded_allocs_ok, allocs_dot, alloc_mul, alloc_mul5, alloc_gram, warm_allocs, with_min_work, alloc_backsubstitute_qr, alloc_backsubstitute_schur, alloc_jtj_diag, alloc_jtj_quadform, alloc_jtr, alloc_reduce_qr, alloc_reduce_schur_dense, alloc_reduce_schur_sparse, alloc_reduced_diagonal_blocks, alloc_reduced_jacobian, alloc_reduced_mul, alloc_reduced_normal_dense, alloc_reduced_normal_sparse, alloc_reduced_residual, alloc_reduced_tmul, alloc_reset_schur_dense, alloc_reset_schur_sparse
 
 # The kernels allocate nothing, serial or threaded, except a threaded call on Julia 1.10 (accepted 2026-11-15:
 # rebuilding a nested closure inside the threaded loop allocates there, about 300 bytes per chunk), which is held to a
@@ -58,5 +58,6 @@ allocs_dot(x, H, y) = @allocated dot(x, H, y)
 # The products of a SparseBlockLinearSystem, `A` the system or its transpose
 alloc_mul(y, A, x) = @allocated mul!(y, A, x)
 alloc_mul5(y, A, x, α, β) = @allocated mul!(y, A, x, α, β)
+alloc_gram(D, A) = @allocated BlockLinearSystems.gram_diagonal_blocks!(D, A)
 
 end # module AllocFixtures

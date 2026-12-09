@@ -43,12 +43,15 @@ end
 # One side of the plan.
 #   starts: the first scalar index of each own block, and one past the last (length + 1 entries)
 #   otherstarts: the first scalar index of each of the other side's blocks
+#   dstarts: on the cols side, the first index of each column block's d × d block in a flat vector of the diagonal
+#            blocks, and one past the last (empty on the rows side)
 #   calls: the scalars of a product that its per-run kernels read (`ProductCall`s, one per compute type), held here
 #          because a dynamically dispatched call would box them
 struct ProductSide
     chunks::Vector{ProductChunk}
     starts::Vector{Int}
     otherstarts::Vector{Int}
+    dstarts::Vector{Int}
     calls::Vector{Any}
 end
 
@@ -59,12 +62,20 @@ end
 ProductPlan() = ProductPlan(nothing, nothing)
 
 # The side over the `own` blocks; `ptr` and `idx` are the colptr and rowval of the CSC that lists, for each own block,
-# its stored blocks by the other side's block. At most `nchunks` chunks.
-function build_product_side(own::BlockRLE, other::BlockRLE, ptr::Vector{Int}, idx::Vector{Int}, nchunks::Int)
+# its stored blocks by the other side's block. At most `nchunks` chunks. `diagonal`: whether to lay out the own blocks'
+# diagonal blocks (`dstarts`).
+function build_product_side(own::BlockRLE, other::BlockRLE, ptr::Vector{Int}, idx::Vector{Int}, nchunks::Int, diagonal::Bool)
     starts = Vector{Int}(undef, length(own) + 1)
     starts[1] = 1
     for b in 1:length(own)
         starts[b + 1] = starts[b] + own[b]
+    end
+    dstarts = diagonal ? Vector{Int}(undef, length(own) + 1) : Int[]
+    if diagonal
+        dstarts[1] = 1
+        for b in 1:length(own)
+            dstarts[b + 1] = dstarts[b] + own[b]^2
+        end
     end
     otherstarts = computestartindices(other)
     otherrun = Vector{Int}(undef, length(other))
@@ -81,7 +92,7 @@ function build_product_side(own::BlockRLE, other::BlockRLE, ptr::Vector{Int}, id
         end
         push!(chunks, ProductChunk(blocks, pairs, loops))
     end
-    return ProductSide(chunks, starts, otherstarts, Any[])
+    return ProductSide(chunks, starts, otherstarts, dstarts, Any[])
 end
 
 # The items of the segment `seg` of own run `l`: its pairs, one per run of the other side that its stored blocks
