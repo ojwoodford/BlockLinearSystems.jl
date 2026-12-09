@@ -55,7 +55,7 @@ end
         b0 = s + c * r0; b1 = b0 + r0; b2 = b1 + r0; b3 = b2 + r0
         @simd for r in 0:r0 - 1
             y[yo + r] = muladd(Tc(data[b3 + r]), x3, muladd(Tc(data[b2 + r]), x2, muladd(Tc(data[b1 + r]), x1, muladd(Tc(data[b0 + r]), x0, y[yo + r]))))
-        end
+        end  # COV_EXCL_LINE
         c += 4
     end
     @inbounds while c < c0
@@ -63,7 +63,7 @@ end
         b = s + c * r0
         @simd for r in 0:r0 - 1
             y[yo + r] = muladd(Tc(data[b + r]), xc, y[yo + r])
-        end
+        end  # COV_EXCL_LINE
         c += 1
     end
     return nothing
@@ -80,7 +80,7 @@ end
             ur = Tc(u[uo + r])
             a0 = muladd(Tc(data[b0 + r]), ur, a0); a1 = muladd(Tc(data[b1 + r]), ur, a1)
             a2 = muladd(Tc(data[b2 + r]), ur, a2); a3 = muladd(Tc(data[b3 + r]), ur, a3)
-        end
+        end  # COV_EXCL_LINE
         y[yo + c] += α * a0; y[yo + c + 1] += α * a1; y[yo + c + 2] += α * a2; y[yo + c + 3] += α * a3
         c += 4
     end
@@ -89,7 +89,7 @@ end
         acc = zero(Tc)
         @simd for r in 0:r0 - 1
             acc = muladd(Tc(data[b + r]), Tc(u[uo + r]), acc)
-        end
+        end  # COV_EXCL_LINE
         y[yo + c] += α * acc
         c += 1
     end
@@ -298,7 +298,7 @@ function add_accumulators!(y, accs, c::Int, nc::Int)
     @inbounds for a in accs
         @simd for j in r
             y[j] += a[j]
-        end
+        end  # COV_EXCL_LINE
     end
     return nothing
 end
@@ -403,7 +403,7 @@ const GRAM_SMATRIX_MAX = 36
             acc = zero(Tw)
             @simd for r in 0:r0 - 1
                 acc = muladd(Tw(data[br + r]), Tw(data[bc + r]), acc)
-            end
+            end  # COV_EXCL_LINE
             D[o + col * c0 + row] += acc
         end
     end
