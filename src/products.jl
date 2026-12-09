@@ -1,10 +1,13 @@
 # Block products of a SparseBlockLinearSystem: `y = α A x + β y` (mulblocks!), `y = α Aᵀ u + β y` (multrsp!) and the
 # block diagonal of `AᵀA` (gram_diagonal_blocks!), the kernels of iterative solvers, and their public face, LinearAlgebra.mul! on the system and on the wrapper that
 # `adjoint` and `transpose` return. The products are of the stored blocks. They follow the system's plan
-# (product_plan.jl): each side of it is a list of chunks, each chunk writes only its own entries of `y`, setting them
-# to `β y` first and then adding its blocks' products, so the chunks run on threads without races (threaded as the
-# elimination's kernels are, threading.jl: more than one chunk, at least `min_work` stored entries, more than one
-# thread).
+# (product_plan.jl). `A x` and the block diagonal: each side of the plan is a list of chunks, each chunk writes only
+# its own entries of the output, setting them to `β y` (or zero) first and then adding its blocks' products, so the
+# chunks run on threads without races. `Aᵀ u` loops over the row blocks (the rows side, as `A x`), reading `data` in
+# order and adding each block's product into `y` at its column block: chunk 1 into `y`, every other chunk into its own
+# accumulator, which are then added into `y` (measured against the loop over column blocks, M3 of the block products:
+# faster on 1 and 4 threads, and the column loop lost to CSC on a large Jacobian). Threaded as the elimination's
+# kernels are (threading.jl: more than one chunk, at least `min_work` stored entries, more than one thread).
 #
 # Each block product is computed in `promote_type(T, eltype(x))` and stored in `y`'s element type.
 
@@ -15,7 +18,8 @@ struct LoopForm end
 struct SMatrixForm end
 
 # The static form of a kernel for an R × C block: an SMatrix up to K entries, the static loop above. BM1's cut-offs
-# (improvements.md item 20, measured in Float64): K = 529 for `A x`, 36 for `Aᵀ u`.
+# (improvements.md item 20, measured in Float64): K = 529 for `A x`, 36 for `Aᵀ u` (measured with `Aᵀ u` looping over
+# column blocks; the row-block loop, which replaced it, was measured with the same cut-off).
 const MUL_SMATRIX_MAX = 529
 const TMUL_SMATRIX_MAX = 36
 @inline kernel_form(::Val{K}, ::StaticInt{R}, ::StaticInt{C}) where {K, R, C} = R * C <= K ? SMatrixForm() : LoopForm()
@@ -135,18 +139,19 @@ end
     return nothing
 end
 
-# y[yo:] += α Σₖ Bₖᵀ u[uo(k):] over the stored blocks k1:k2 of one column block
-@inline function tmul_segment!(::SMatrixForm, ::Type{Tc}, α::Tc, y, yo, data, nz, u, ubase, idx, k1, k2, sR::StaticInt{R}, sC::StaticInt{C}) where {Tc, R, C}
-    acc = zero(SVector{C, Tc})
+# y[ybase + idx[k] C:] += α Bₖᵀ u[uo:] for the stored blocks k1:k2 of one row block, contiguous in `data` from `s`
+@inline function tmul_segment!(::SMatrixForm, ::Type{Tc}, α::Tc, y, ybase, data, s, u, uo, idx, k1, k2, sR::StaticInt{R}, sC::StaticInt{C}) where {Tc, R, C}
+    ui = α * load_svector(Tc, u, uo, sR)
     @inbounds for k in k1:k2
-        acc += load_smatrix(Tc, data, nz[k], sR, sC)' * load_svector(Tc, u, ubase + idx[k] * R, sR)
+        add_svector!(y, ybase + idx[k] * C, load_smatrix(Tc, data, s, sR, sC)' * ui)
+        s += R * C
     end
-    add_svector!(y, yo, α * acc)
     return nothing
 end
-@inline function tmul_segment!(::LoopForm, ::Type{Tc}, α::Tc, y, yo, data, nz, u, ubase, idx, k1, k2, sR::StaticInt{R}, sC::StaticInt{C}) where {Tc, R, C}
+@inline function tmul_segment!(::LoopForm, ::Type{Tc}, α::Tc, y, ybase, data, s, u, uo, idx, k1, k2, sR::StaticInt{R}, sC::StaticInt{C}) where {Tc, R, C}
     @inbounds for k in k1:k2
-        blk_tmul!(LoopForm(), Tc, α, y, yo, data, nz[k], u, ubase + idx[k] * R, sR, sC)
+        blk_tmul!(LoopForm(), Tc, α, y, ybase + idx[k] * C, data, s, u, uo, sR, sC)
+        s += R * C
     end
     return nothing
 end
@@ -167,15 +172,16 @@ end
     return nothing
 end
 
-# Aᵀ u: own blocks are column blocks (C columns), the other side's are row blocks (R rows); idx/nz from `indices`
-@noinline function run_tmul!(::Val{C}, ::Val{R}, p::RunPair, call::ProductCall{Tc}, y, data, u, idx, nz) where {C, R, Tc}
+# Aᵀ u: as A x, own blocks are row blocks (R rows), the other side's column blocks (C columns); `y` is the array the
+# chunk adds into (`y`'s or an accumulator), at `call.yoff`
+@noinline function run_tmul!(::Val{R}, ::Val{C}, p::RunPair, call::ProductCall{Tc}, y, data, u, idx, nz) where {R, C, Tc}
     sR, sC = static(R), static(C)
     α, segs = call.α, p.segs
-    ubase = call.xoff + p.otherstart0 - p.other0 * R
+    ybase = call.yoff + p.otherstart0 - p.other0 * C
     @inbounds for q in 1:3:length(segs)
-        j, k1, k2 = segs[q], segs[q + 1], segs[q + 2]
-        yo = call.yoff + p.ownstart0 + (j - p.own0) * C
-        tmul_segment!(kernel_form(Val(TMUL_SMATRIX_MAX), sR, sC), Tc, α, y, yo, data, nz, u, ubase, idx, k1, k2, sR, sC)
+        i, k1, k2 = segs[q], segs[q + 1], segs[q + 2]
+        uo = call.xoff + p.ownstart0 + (i - p.own0) * R
+        tmul_segment!(kernel_form(Val(TMUL_SMATRIX_MAX), sR, sC), Tc, α, y, ybase, data, nz[k1], u, uo, idx, k1, k2, sR, sC)
     end
     return nothing
 end
@@ -227,16 +233,16 @@ function loop_mul!(y, A::SparseBlockLinearSystem, x, side::ProductSide, blocks::
     return nothing
 end
 
-# The run-time item `blocks` (column blocks) of `Aᵀ u`
+# The run-time item `blocks` (row blocks) of `Aᵀ u`, added into `y` (`y` itself or an accumulator)
 function loop_tmul!(y, A::SparseBlockLinearSystem, u, side::ProductSide, blocks::UnitRange{Int}, α::Tc) where Tc
-    ix = A.indices
-    ptr, idx, nz = ix.colptr, ix.rowval, ix.nzval
+    it = A.indicestransposed
+    ptr, idx, nz = it.colptr, it.rowval, it.nzval
     rb, cb, data = A.rowblocksizes, A.columnblocksizes, A.data
-    @inbounds for j in blocks
-        C, yo = cb[j], side.starts[j]
-        for k in ptr[j]:ptr[j + 1] - 1
-            i = idx[k]
-            blk_tmul!(LoopForm(), Tc, α, y, yo, data, nz[k], u, side.otherstarts[i], rb[i], C)
+    @inbounds for i in blocks
+        R, uo = rb[i], side.starts[i]
+        for k in ptr[i]:ptr[i + 1] - 1
+            j = idx[k]
+            blk_tmul!(LoopForm(), Tc, α, y, side.otherstarts[j], data, nz[k], u, uo, R, cb[j])
         end
     end
     return nothing
@@ -256,16 +262,43 @@ function mul_chunk!(y, yk, A::SparseBlockLinearSystem, x, xk, side::ProductSide,
     return nothing
 end
 
-# One chunk of `Aᵀ u`: its columns of y set to β y, then its items added
-function tmul_chunk!(y, yk, A::SparseBlockLinearSystem, u, uk, side::ProductSide, chunk::ProductChunk, call::ProductCall{Tc}, β::Number, skip::Bool) where Tc
-    prescale!(y, chunk_range(side, chunk), β)
-    skip && return nothing
-    ix = A.indices
+# One chunk of `Aᵀ u`: its items added into `y` (`y` itself or the chunk's accumulator; `yk` its kernel array)
+function tmul_chunk!(y, yk, A::SparseBlockLinearSystem, u, uk, side::ProductSide, chunk::ProductChunk, call::ProductCall{Tc}) where Tc
+    it = A.indicestransposed
     for p in chunk.pairs
-        run_tmul!(p.vown, p.vother, p, call, yk, A.data, uk, ix.rowval, ix.nzval)   # dynamic dispatch, once per pair
+        run_tmul!(p.vown, p.vother, p, call, yk, A.data, uk, it.rowval, it.nzval)   # dynamic dispatch, once per pair
     end
     for blocks in chunk.loops
         loop_tmul!(y, A, u, side, blocks, call.α)
+    end
+    return nothing
+end
+
+# The work of `Aᵀ u` in one compute type, held in the rows side (in `calls`), made by the first such product: a holder
+# per chunk (chunk 1 adds into `y`, at `y`'s offset in its kernel array; chunk c > 1 into its accumulator, at 0), and
+# the accumulators of chunks 2 and up, each of the length of `y`
+struct TransposeWork{Tc}
+    calls::Vector{ProductCall{Tc}}
+    accs::Vector{Vector{Tc}}
+end
+function transpose_work(side::ProductSide, ::Type{Tc}, n::Int) where Tc
+    for w in side.calls
+        w isa TransposeWork{Tc} && return w
+    end
+    nc = length(side.chunks)
+    w = TransposeWork{Tc}([ProductCall{Tc}(zero(Tc), 0, 0) for _ in 1:nc], [zeros(Tc, n) for _ in 2:nc])
+    push!(side.calls, w)
+    return w
+end
+
+# y[r] += Σ accumulators[r], r the c-th of nc ranges of y
+function add_accumulators!(y, accs, c::Int, nc::Int)
+    n = length(y)
+    r = fld((c - 1) * n, nc) + 1:fld(c * n, nc)
+    @inbounds for a in accs
+        @simd for j in r
+            y[j] += a[j]
+        end
     end
     return nothing
 end
@@ -297,12 +330,36 @@ function multrsp!(y::AbstractVector, A::SparseBlockLinearSystem{T}, u::AbstractV
     length(y) == A.n || throw(DimensionMismatch("y has length $(length(y)), expected $(A.n)"))
     length(u) == A.m || throw(DimensionMismatch("u has length $(length(u)), expected $(A.m)"))
     Base.require_one_based_indexing(y, u)
-    side = cols_side(A)
+    side = rows_side(A)
+    chunks = side.chunks
+    if iszero(α) || isempty(chunks)
+        prescale!(y, 1:length(y), β)
+        return y
+    end
     (yk, yoff), (uk, uoff) = kernel_array(y), kernel_array(u)
-    call = set_call!(side, promote_type(T, eltype(u)), α, yoff, uoff)
-    skip, chunks = iszero(α), side.chunks
-    foreach_index(length(chunks), use_threads(length(chunks), length(A.data), A.min_work)) do c
-        @inbounds tmul_chunk!(y, yk, A, u, uk, side, chunks[c], call, β, skip)
+    Tc = promote_type(T, eltype(u))
+    work = transpose_work(side, Tc, A.n)
+    a = convert(Tc, α)
+    for c in eachindex(work.calls)
+        call = work.calls[c]
+        call.α, call.yoff, call.xoff = a, c == 1 ? yoff : 0, uoff
+    end
+    nc = length(chunks)
+    threaded = use_threads(nc, length(A.data), A.min_work)
+    foreach_index(nc, threaded) do c
+        @inbounds if c == 1
+            prescale!(y, 1:length(y), β)
+            tmul_chunk!(y, yk, A, u, uk, side, chunks[1], work.calls[1])
+        else
+            acc = work.accs[c - 1]
+            fill!(acc, zero(eltype(acc)))
+            tmul_chunk!(acc, acc, A, u, uk, side, chunks[c], work.calls[c])
+        end
+    end
+    if nc > 1
+        foreach_index(nc, threaded) do c
+            add_accumulators!(y, work.accs, c, nc)
+        end
     end
     return y
 end

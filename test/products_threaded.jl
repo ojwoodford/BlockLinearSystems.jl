@@ -46,6 +46,10 @@ rethread(A; kw...) = SparseBlockLinearSystem{eltype(A)}(copy(A.data), A.indices,
     H = rethread(A; nchunks=nt, min_work=typemax(Int))
     @test rel_ok(mul!(zeros(m), H, x), M * x, Float64)
     @test warm_allocs(alloc_mul, zeros(m), H, x) == 0
+    # Aᵀu on the serial path with several chunks: chunk 1 into y, the others into their accumulators, then added
+    z0 = randn(rng, n)
+    @test rel_ok(mul!(copy(z0), H', u, 0.5, -2), 0.5 * M' * u - 2 * z0, Float64)
+    @test warm_allocs(alloc_mul5, zeros(n), H', u, 0.5, -2) == 0
     @test rel_ok(gram_diagonal_blocks!(zeros(length(D)), H), D, Float64)
     @test warm_allocs(alloc_gram, D, H) == 0
 end
@@ -56,6 +60,7 @@ end
     M = Matrix(A)
     x, u = randn(rng, 6), randn(rng, 6)
     @test rel_ok(mul!(zeros(6), A, x), M * x, Float64) && rel_ok(mul!(zeros(6), A', u), M' * u, Float64)
+    @test rel_ok(gram_diagonal_blocks!(zeros(20), A), gram_reference(A), Float64)
     @test length(A.plan.rows.chunks) <= 3 && length(A.plan.cols.chunks) <= 2
     @test threaded_allocs_ok(warm_allocs(alloc_mul, zeros(6), A', u))
 end

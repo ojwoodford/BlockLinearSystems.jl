@@ -1,8 +1,8 @@
 # The plan of the block products of a SparseBlockLinearSystem (products.jl). It is created empty with the system and
 # cached in it; `copy_structure` copies share it. Creating it walks nothing: a system that never multiplies (a
 # Hessian) pays nothing for it (rules.md 22). Each side is built by the first product that needs it, and stored.
-#   rows: the side of `A x`, over the row blocks of A (from `indicestransposed`)
-#   cols: the side of `Aᵀ u`, over the column blocks of A (from `indices`)
+#   rows: the side of `A x` and of `Aᵀ u`, over the row blocks of A (from `indicestransposed`)
+#   cols: the side of the block diagonal of `AᵀA`, over the column blocks of A (from `indices`)
 # The two sides are the same construction on the two CSC index matrices: each lists, per block of its side ("own"
 # blocks), the stored blocks of that block, by the other side's block, with each stored block's start in `data`.
 
@@ -46,7 +46,8 @@ end
 #   dstarts: on the cols side, the first index of each column block's d × d block in a flat vector of the diagonal
 #            blocks, and one past the last (empty on the rows side)
 #   calls: the scalars of a product that its per-run kernels read (`ProductCall`s, one per compute type), held here
-#          because a dynamically dispatched call would box them
+#          because a dynamically dispatched call would box them; on the rows side also the work of `Aᵀ u`
+#          (`TransposeWork`s: a holder per chunk and the accumulators, one per compute type)
 struct ProductSide
     chunks::Vector{ProductChunk}
     starts::Vector{Int}

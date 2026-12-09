@@ -11,7 +11,8 @@ The block sparsity pattern is provided transposed (`sparsitytransposed` has size
 
 # Keywords
 - `nchunks`: how many chunks the system's products divide their work into. `nchunks = 1` (the default) runs them
-  serially.
+  serially. With `nchunks > 1`, `Aᵀ u` keeps `nchunks - 1` accumulators of `n` values each (`n` the number of
+  columns), made by its first product.
 - `min_work`: the number of stored entries (`length(data)`) below which the products run serially even with
   `nchunks > 1`.
 
@@ -52,8 +53,9 @@ is not read (a `NaN` in it is overwritten); with `α = 0`, `A` and `x` are not r
 
 Each block product is computed in `promote_type(T, eltype(x))` and stored in `y`'s element type: `A` may be
 `Float32` with `Float64` vectors. `y` must not alias `x`. Allocation free once the first product on the structure
-has been made: that product builds the product plan of the structure (once for `A x` and once for `Aᵀ u`), which
-is stored in `A` and shared by its [`copy_structure`](@ref) copies; make it from one task. The products thread
+has been made: that product builds the product plan of the structure (`A x` and `Aᵀ u` share it; the first `Aᵀ u`
+in each compute type adds its work to it), which is stored in `A` and shared by its [`copy_structure`](@ref) copies;
+make it from one task. The products thread
 through Polyester (a weak dependency) over the system's `nchunks` chunks, when Polyester is loaded, more than one
 thread is available and `A` stores at least `min_work` entries (see [`SparseBlockLinearSystem`](@ref)).
 

@@ -26,6 +26,9 @@ const ALPHA_BETA = ((2.5, 0), (-1, 1), (0.5, -2), (0, 3))
     @test rel_ok(mul!(fill(NaN, m), A, x, 2.5, 0), 2.5 * M * x, Float64)
     @test rel_ok(mul!(fill(NaN, n), transpose(A), u, 2.5, 0), 2.5 * M' * u, Float64)
     @test rel_ok(mul!(fill(NaN, m), A, x), M * x, Float64)
+    # α = 0: y = β y, A not read
+    z0 = randn(rng, n)
+    @test mul!(copy(z0), A', u, 0, 2) == 2 * z0 && mul!(fill(NaN, n), A', u, 0, 0) == zeros(n)
     # The returned vector is y, and the internal kernels compute the same
     y = zeros(m)
     @test mul!(y, A, x) === y
@@ -55,7 +58,7 @@ side_items(side) = (sum(c -> length(c.pairs), side.chunks), sum(c -> sum(length,
     rng = Xoshiro(16)
     pats = Dict(p[1] => p for p in product_patterns())
     sides(name) = (A = random_system(rng, pats[name][4], pats[name][2], pats[name][3]);
-                   mul!(zeros(size(A, 1)), A, randn(size(A, 2))); mul!(zeros(size(A, 2)), A', randn(size(A, 1)));
+                   mul!(zeros(size(A, 1)), A, randn(size(A, 2))); gram_diagonal_blocks!(zeros(sum(abs2, pats[name][3])), A);
                    (A.plan.rows, A.plan.cols))
     # Long runs of sizes up to 32: per run only, static loops included
     for name in ("two sizes in long runs", "Jacobian", "sizes 9 to 32", "columns crossing several row runs")
@@ -88,6 +91,15 @@ side_items(side) = (sum(c -> length(c.pairs), side.chunks), sum(c -> sum(length,
         @test (np, nl) == (nb == PRODUCT_SHORT_RUN ? (1, 0) : (0, nb))
         @test A.plan.rows.chunks[1].blocks == 1:nb + 2
     end
+end
+
+@testset "Products: a system with no row blocks" begin
+    # Aᵀu has no chunk to run (it loops over row blocks): y = β y all the same
+    A = SparseBlockLinearSystem{Float64}(Tuple{Int, Int}[], Int[], [2, 3])
+    @test size(A) == (0, 5)
+    @test mul!(fill(NaN, 5), A', Float64[]) == zeros(5)
+    @test mul!(ones(5), A', Float64[], 1, 2) == fill(2.0, 5)
+    @test mul!(Float64[], A, randn(5)) == Float64[]
 end
 
 @testset "Products: element types and views" begin
@@ -200,6 +212,7 @@ end
     @test A.plan.rows !== nothing && A.plan.cols === nothing
     @test alloc_mul(zeros(m), A, x) == 0
     @test alloc_mul(zeros(n), A', u) > 0
+    @test A.plan.cols === nothing   # Aᵀu runs on the rows side too; the cols side is the block diagonal's
     @test alloc_mul(zeros(n), A', u) == 0
     after = copy_structure(A)
     for C in (before, after)
