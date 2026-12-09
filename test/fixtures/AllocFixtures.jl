@@ -49,6 +49,10 @@ with_min_work(J::SchurBlockJacobian{T, RT}, m) where {T, RT} = SchurBlockJacobia
 with_min_work(ws::BlockLinearSystems.QRReductionWorkspace{T}, m) where T =
     BlockLinearSystems.QRReductionWorkspace{T}(with_min_work(ws.structure, m), ws.factored, ws.fres, ws.scratch, ws.failed_block)
 
+# ... and a block-sparse system on a copy of the data, with its own product plan
+with_min_work(A::SparseBlockLinearSystem{T}, m) where T =
+    SparseBlockLinearSystem{T}(copy(A.data), A.indices, A.indicestransposed, A.rowblocksizes, A.columnblocksizes, A.m, A.n; nchunks=A.nchunks, min_work=m)
+
 # Measured inside a function: @allocated at a testset's top level counts spurious boxing on Julia 1.10
 allocs_dot(x, H, y) = @allocated dot(x, H, y)
 

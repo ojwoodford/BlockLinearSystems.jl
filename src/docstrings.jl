@@ -1,10 +1,22 @@
 """
-    SparseBlockLinearSystem{T}(sparsitytransposed::SparseMatrixCSC{Bool, Int}, rowblocksizes, colblocksizes=rowblocksizes)
-    SparseBlockLinearSystem{T}(nnzvals, indicestransposed, rowblocksizes, colblocksizes=rowblocksizes)
+    SparseBlockLinearSystem{T}(sparsitytransposed::SparseMatrixCSC{Bool, Int}, rowblocksizes, colblocksizes=rowblocksizes; transposed=false, nchunks=1, min_work=4096)
+    SparseBlockLinearSystem{T}(::TransposedPattern, rowblocksizes, colblocksizes=rowblocksizes; nchunks=1, min_work=4096)
+    SparseBlockLinearSystem{T}(blockcoords::AbstractVector{<:Tuple{Integer, Integer}}, rowblocksizes, colblocksizes=rowblocksizes; nchunks=1, min_work=4096)
+    SparseBlockLinearSystem{T}(nnzvals, indicestransposed, rowblocksizes, colblocksizes=rowblocksizes; nchunks=1, min_work=4096)
+    SparseBlockLinearSystem{T}(data, indices, indicestransposed, rowblocksizes, colblocksizes, m, n; nchunks=1, min_work=4096)
 
 Cache-friendly block-sparse matrix storing each non-zero block contiguously in column-major order within a flat `data::Vector{T}` buffer.
 
 The block sparsity pattern is provided transposed (`sparsitytransposed` has size `(length(colblocksizes), length(rowblocksizes))`) so that blocks along a block-row are contiguous in the CSC structure of `indicestransposed`.
+
+# Keywords
+- `nchunks`: how many chunks the system's products divide their work into. `nchunks = 1` (the default) runs them
+  serially.
+- `min_work`: the number of stored entries (`length(data)`) below which the products run serially even with
+  `nchunks > 1`.
+
+`nchunks < 1` or `min_work < 0` is an `ArgumentError`. The products thread through Polyester, a weak dependency, as
+the elimination's kernels do.
 
 # Fields
 - `data::Vector{T}`: Contiguous storage for all non-zero block entries.
@@ -14,6 +26,7 @@ The block sparsity pattern is provided transposed (`sparsitytransposed` has size
 - `columnblocksizes::BlockRLE`: Column dimensions of each block column (1 to 65535).
 - `m::Int`: Total number of scalar rows.
 - `n::Int`: Total number of scalar columns.
+- `nchunks::Int`, `min_work::Int`: the keywords above.
 
 # Example
 ```jldoctest
@@ -148,7 +161,7 @@ zero!
 """
     copy_structure(M)
 
-Creates a new [`SparseBlockLinearSystem`](@ref) or [`DenseBlockLinearSystem`](@ref) sharing the block offset and sparsity index structures of `M`, with a freshly allocated zeroed `data` buffer.
+Creates a new [`SparseBlockLinearSystem`](@ref) or [`DenseBlockLinearSystem`](@ref) sharing the block offset and sparsity index structures of `M`, with a freshly allocated zeroed `data` buffer. A `SparseBlockLinearSystem` copy keeps the `nchunks` and `min_work` of `M`.
 
 # Example
 ```jldoctest
