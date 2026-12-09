@@ -29,11 +29,11 @@ end
 const TEST_GROUPS = (
     serial = ["aqua.jl", "exports.jl", "SparseBlockLinearSystem.jl", "DenseBlockLinearSystem.jl", "BlockRLE.jl",
               "typestability.jl", "helpers.jl", "kernels.jl", "schur.jl", "schur_problems.jl", "linalg.jl",
-              "schur_jacobian.jl", "schur_description.jl", "schur_hessian.jl", "diagonal_blocks.jl", "schur_assembly.jl", "zero.jl", "readme.jl", "precision.jl", "conditioning.jl",
+              "schur_jacobian.jl", "schur_description.jl", "schur_hessian.jl", "diagonal_blocks.jl", "schur_assembly.jl", "zero.jl", "readme.jl", "precision.jl", "conditioning.jl", "products.jl",
               # the DampedLinearSolve extension: the QR-eliminated systems through the linear-system contract
               "dampedlinearsolve_qrelimination.jl"],
     threaded = ["schur_problems_threaded.jl", "schur_jacobian_threaded.jl", "qr_reduction.jl", "schur_qr.jl",
-                "threading.jl",
+                "threading.jl", "products_threaded.jl",
                 # the DampedLinearSolve extension: the Schur systems through the linear-system contract
                 "dampedlinearsolve_schurhessian.jl"],
     process = ["threading_process.jl", "loading_process.jl"],

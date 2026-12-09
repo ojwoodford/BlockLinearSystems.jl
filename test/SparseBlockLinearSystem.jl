@@ -265,3 +265,45 @@ end
     sbls_raw_rect = SparseBlockLinearSystem{Float64}(bs_diag.data, bs_diag.indices, bs_diag.indicestransposed, [2, 2], [3, 1], 4, 4)
     @test sbls_raw_rect.rowblocksizes !== sbls_raw_rect.columnblocksizes
 end
+
+@testset "Threading keywords and the product plan (block products S1)" begin
+    rs, cs = [2, 3, 1], [3, 1]
+    coords = [(1, 1), (2, 1), (2, 2), (3, 2)]
+    S = SparseBlockLinearSystem{Float64}(coords, rs, cs)
+    sparsity = sparse([c[1] for c in coords], [c[2] for c in coords], true, 3, 2)
+    # Every constructor takes the keywords, and stores them (each its own plan)
+    makes = (
+        kw -> SparseBlockLinearSystem{Float64}(sparsity, rs, cs; kw...),
+        kw -> SparseBlockLinearSystem{Float64}(sparse(sparsity'), rs, cs; transposed=true, kw...),
+        kw -> SparseBlockLinearSystem{Float64}(TransposedPattern(sparse(sparsity')), rs, cs; kw...),
+        kw -> SparseBlockLinearSystem{Float64}(coords, rs, cs; kw...),
+        kw -> SparseBlockLinearSystem{Float64}(length(S.data), S.indicestransposed, rs, cs; kw...),
+        kw -> SparseBlockLinearSystem{Float64}(length(S.data), S.indicestransposed, BlockRLE(rs), BlockRLE(cs); kw...),
+        kw -> SparseBlockLinearSystem{Float64}(copy(S.data), S.indices, S.indicestransposed, rs, cs, 6, 4; kw...),
+        kw -> SparseBlockLinearSystem{Float64}(copy(S.data), S.indices, S.indicestransposed, BlockRLE(rs), BlockRLE(cs), 6, 4; kw...),
+    )
+    plans = Any[]
+    for make in makes
+        A = make((;))
+        @test A.nchunks == 1 && A.min_work == BlockLinearSystems.PRODUCT_MIN_WORK == 3600
+        @test A.plan isa BlockLinearSystems.ProductPlan
+        @test A.indicestransposed == S.indicestransposed && length(A.data) == length(S.data)
+        B = make((nchunks=3, min_work=0))
+        @test B.nchunks === 3 && B.min_work === 0
+        B = make((nchunks=Int32(2), min_work=UInt(7)))
+        @test B.nchunks === 2 && B.min_work === 7
+        @test_throws ArgumentError("nchunks must be at least 1, got 0") make((nchunks=0,))
+        @test_throws ArgumentError("min_work must be non-negative, got -1") make((min_work=-1,))
+        push!(plans, A.plan)
+    end
+    @test allunique(map(objectid, plans))
+    # copy_structure shares the plan (===) and keeps the keywords; a copy of a copy too
+    A = SparseBlockLinearSystem{Float32}(coords, rs, cs; nchunks=4, min_work=10)
+    A.data .= 1
+    C = copy_structure(A)
+    @test C isa SparseBlockLinearSystem{Float32}
+    @test C.plan === A.plan && copy_structure(C).plan === A.plan
+    @test C.nchunks == 4 && C.min_work == 10
+    @test C.indices === A.indices && C.indicestransposed === A.indicestransposed
+    @test C.data !== A.data && all(iszero, C.data)
+end

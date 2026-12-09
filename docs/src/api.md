@@ -32,6 +32,21 @@ symmetrifyfull!
 sparse_with_map
 ```
 
+## Products
+
+The products `A·x` and `Aᵀ·u` of the stored blocks of a [`SparseBlockLinearSystem`](@ref), for iterative solvers:
+methods of `LinearAlgebra.mul!`, `Base.adjoint` and `Base.transpose`. The products thread as the elimination's
+kernels do (see [Threading](@ref)), over the system's `nchunks` chunks.
+
+```@docs
+LinearAlgebra.mul!(::AbstractVector, ::SparseBlockLinearSystem{<:Real}, ::AbstractVector)
+LinearAlgebra.mul!(::AbstractVector, ::SparseBlockLinearSystem{<:Real}, ::AbstractVector, ::Number, ::Number)
+LinearAlgebra.mul!(::AbstractVector, ::TransposedBlockSystem, ::AbstractVector)
+LinearAlgebra.mul!(::AbstractVector, ::TransposedBlockSystem, ::AbstractVector, ::Number, ::Number)
+Base.adjoint(::SparseBlockLinearSystem{<:Real})
+Base.transpose(::SparseBlockLinearSystem{<:Real})
+```
+
 ## Sparsity Statistics
 
 ```@docs
@@ -92,7 +107,7 @@ residual_block
 
 ## Threading
 
-The elimination's kernels thread through Polyester, a weak dependency: with
+The elimination's kernels and the block products thread through Polyester, a weak dependency: with
 `using Polyester` (or any package that loads it, such as NLLSModel) they thread over their chunks when
 more than one thread is available, the structure has more than one chunk (its `nchunks`) and enough work (its
 `min_work`), and allocate nothing, serial or threaded. The exception is Julia 1.10: there a threaded call allocates a

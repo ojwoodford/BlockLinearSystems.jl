@@ -23,6 +23,13 @@ end
 # entries for the Schur reduction, table entries for QR elimination. A starting value, not measured (rules.md 26).
 const DEFAULT_MIN_WORK = 4096
 
+# The check of a structure's threading keywords, `nchunks` and `min_work`
+function check_threading_keywords(nchunks::Integer, min_work::Integer)
+    nchunks >= 1 || throw(ArgumentError("nchunks must be at least 1, got $nchunks"))
+    min_work >= 0 || throw(ArgumentError("min_work must be non-negative, got $min_work"))
+    return nothing
+end
+
 # Whether a kernel threads over `nitems` items of a structure: more than one item (at most the structure's `nchunks`),
 # at least the structure's `min_work`, and more than one thread. The structure carries the decision; nothing global.
 @inline use_threads(nitems::Integer, work::Integer, min_work::Integer) = nitems > 1 && work >= min_work && Threads.nthreads() > 1

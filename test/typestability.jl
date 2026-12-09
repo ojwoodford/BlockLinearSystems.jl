@@ -1,6 +1,6 @@
-using Test, Static
+using Test, Static, LinearAlgebra
 using BlockLinearSystems
-using BlockLinearSystems: blockdata   # internal names
+using BlockLinearSystems: blockdata, gram_diagonal_blocks!   # internal names
 # Run-time sized `block` accessors must be type stable and non-allocating (B9, B14)
 function update_block!(sys, i, j, rows, cols)
     b = block(sys, i, j, rows, cols)
@@ -45,6 +45,15 @@ end
             @test sum(blockdata(sys)) == 7 * 16
         end
     end
+    # The block products (block-products specification)
+    A = SparseBlockLinearSystem{Float64}([(1, 1), (2, 1), (2, 2), (3, 3)], sizes)
+    A.data .= 1
+    x, y = ones(10), zeros(10)
+    @inferred mul!(y, A, x)
+    @inferred mul!(y, A, x, 2.0, 1.0)
+    @inferred mul!(y, A', x)
+    @inferred mul!(y, A', x, 2.0, 1.0)
+    @inferred gram_diagonal_blocks!(zeros(34), A)
     @test blockrange(5, 3) === 5:7
     @test blockrange(5, static(3)) == 5:7
     @test blockrange(UInt8(5), UInt8(200)) == 5:204

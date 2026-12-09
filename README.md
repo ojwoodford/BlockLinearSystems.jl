@@ -19,11 +19,12 @@ In nonlinear least squares (NLS), bundle adjustment (BA), and SLAM, optimization
 - **Zero-Allocation Solver Scatter**: In iterative solvers, `sparse_with_map` precomputes the CSC pattern and an integer scatter map once during setup. In each iteration, `copyto!(csc_mat, bsm, scatter_map)` updates the sparse solver matrix with **zero allocations**.
 - **Schur Complement Reduction**: `SchurStructure`, `SchurBlockHessian` and the parallel `reduce_schur_dense!` / `reduce_schur_sparse!` kernels eliminate blocks (any dimension, 1–65535) from bipartite systems, with dense or sparse reduced systems. `symmetrifyfull!(dest, bsm, blocks)` extracts principal block submatrices in-place.
 - **QR Elimination (Jacobian path)**: `SchurJacobianStructure`, `SchurBlockJacobian` and `reduce_qr!` eliminate the same blocks from a least-squares problem `min ‖J x − r‖²` by QR, without forming `JᵀJ`, so the elimination works at the condition number of `J` rather than its square.
+- **Block Products**: `mul!(y, A, x)` and `mul!(g, A', r)` (three- and five-argument) on a `SparseBlockLinearSystem` multiply by its stored blocks with kernels static in the block sizes, threaded and allocation-free: `A` is the operator an iterative solver such as Krylov.jl's LSMR needs.
 - **Thread-Local Clones**: `copy_structure(sys)` creates a lightweight thread-local accumulator sharing index structures, reduced after assembly via a fast BLAS vector addition (`sys.data .+= thread_sys.data`).
 
 ### Design Scope: Accumulators, Not General Matrices
 
-`DenseBlockLinearSystem` and `SparseBlockLinearSystem` intentionally do **not** subtype `AbstractMatrix` or implement generic linear algebra (`mul!`, `*`, scalar iteration). This package is strictly an ultra-fast block accumulator and Schur assembler. Once accumulated, systems are converted or scattered into standard `Matrix` or `SparseMatrixCSC` formats for factorization with SuiteSparse, LDLFactorizations, or BLAS.
+`DenseBlockLinearSystem` and `SparseBlockLinearSystem` intentionally do **not** subtype `AbstractMatrix` and implement no generic linear algebra (`*`, scalar iteration), with one exception: `SparseBlockLinearSystem` has `mul!` (three- and five-argument) and `adjoint`/`transpose` for the products `A·x` and `Aᵀ·u` of its stored blocks, the kernels of iterative solvers. This package is strictly an ultra-fast block accumulator and Schur assembler. Once accumulated, systems are converted or scattered into standard `Matrix` or `SparseMatrixCSC` formats for factorization with SuiteSparse, LDLFactorizations, or BLAS.
 
 ---
 
