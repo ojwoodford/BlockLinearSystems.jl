@@ -96,9 +96,11 @@ The first product builds the system's product plan and stores it in the system (
 over the system's `nchunks` chunks when more than one thread is available and the system stores at least `min_work`
 entries; both are keywords of the constructor:
 
-```julia
+```@example products
 using Polyester
-J = SparseBlockLinearSystem{Float64}(coords, [2, 2, 2, 2], [3, 3]; nchunks=Threads.nthreads(), min_work=0)
+J4 = SparseBlockLinearSystem{Float64}(coords, [2, 2, 2, 2], [3, 3]; nchunks=4, min_work=0)
+J4.data .= J.data
+mul!(zeros(8), J4, x) ≈ mul!(zeros(8), J, x)
 ```
 
 ## Reusing Structure Across Threads
