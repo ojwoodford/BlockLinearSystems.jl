@@ -126,6 +126,11 @@ end
         @test all(iszero, yb[[1:3; m + 4:m + 7]]) && all(iszero, zb[[1:4; n + 5:n + 7]])
         @test warm_allocs(alloc_mul, yv, A, xv) == 0
         @test warm_allocs(alloc_mul5, zv, A', uv, 2, 1) == 0
+        # Strided views (not contiguous): passed to the kernels as they are, the same values
+        xs, us = view(randn(rng, TV, 2n), 1:2:2n), view(randn(rng, TV, 2m), 2:2:2m)
+        ys, zs = view(zeros(TV, 2m), 1:2:2m), view(zeros(TV, 2n), 2:2:2n)
+        @test mul!(ys, A, xs) === ys && rel_ok(ys, M * xs, TV)
+        @test mul!(zs, A', us) === zs && rel_ok(zs, M' * us, TV)
     end
 end
 
