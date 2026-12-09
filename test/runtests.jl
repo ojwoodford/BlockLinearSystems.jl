@@ -33,7 +33,7 @@ const TEST_GROUPS = (
               # the DampedLinearSolve extension: the QR-eliminated systems through the linear-system contract
               "dampedlinearsolve_qrelimination.jl"],
     threaded = ["schur_problems_threaded.jl", "schur_jacobian_threaded.jl", "qr_reduction.jl", "schur_qr.jl",
-                "threading.jl",
+                "threading.jl", "products_threaded.jl",
                 # the DampedLinearSolve extension: the Schur systems through the linear-system contract
                 "dampedlinearsolve_schurhessian.jl"],
     process = ["threading_process.jl", "loading_process.jl"],

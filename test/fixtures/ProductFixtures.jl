@@ -4,7 +4,7 @@ module ProductFixtures
 
 using BlockLinearSystems, Random, LinearAlgebra
 
-export product_patterns, random_system, rel_ok, product_rtol
+export product_patterns, shared_variable_pattern, random_system, rel_ok, product_rtol
 
 # A system with the given stored block coordinates and sizes, filled with random values
 function random_system(rng::AbstractRNG, coords, rs, cs; T::Type=Float64, kw...)
@@ -51,6 +51,12 @@ function product_patterns(rng::AbstractRNG=Xoshiro(7))
     tri = [(i, j) for i in 1:length(sz) for j in 1:i if i == j || rand(rng) < 0.5]
     push!(p, ("block lower triangle", sz, sz, tri))
     return p
+end
+
+# The Jacobian shape with a shared variable: a column block of 4 (the last) stored in every row block
+function shared_variable_pattern(nr::Int=200, n6::Int=10, n3::Int=40)
+    coords = [c for i in 1:nr for c in ((i, mod1(i, n6)), (i, n6 + mod1(3i, n3)), (i, n6 + n3 + 1))]
+    return ("shared variable", fill(2, nr), [fill(6, n6); fill(3, n3); 4], coords)
 end
 
 end # module ProductFixtures

@@ -2,7 +2,9 @@
 # kernels of iterative solvers, and their public face, LinearAlgebra.mul! on the system and on the wrapper that
 # `adjoint` and `transpose` return. The products are of the stored blocks. They follow the system's plan
 # (product_plan.jl): each side of it is a list of chunks, each chunk writes only its own entries of `y`, setting them
-# to `β y` first and then adding its blocks' products.
+# to `β y` first and then adding its blocks' products, so the chunks run on threads without races (threaded as the
+# elimination's kernels are, threading.jl: more than one chunk, at least `min_work` stored entries, more than one
+# thread).
 #
 # Each block product is computed in `promote_type(T, eltype(x))` and stored in `y`'s element type.
 
@@ -283,9 +285,9 @@ function mulblocks!(y::AbstractVector, A::SparseBlockLinearSystem{T}, x::Abstrac
     side = rows_side(A)
     (yk, yoff), (xk, xoff) = kernel_array(y), kernel_array(x)
     call = set_call!(side, promote_type(T, eltype(x)), α, yoff, xoff)
-    skip = iszero(α)
-    for chunk in side.chunks
-        mul_chunk!(y, yk, A, x, xk, side, chunk, call, β, skip)
+    skip, chunks = iszero(α), side.chunks
+    foreach_index(length(chunks), use_threads(length(chunks), length(A.data), A.min_work)) do c
+        @inbounds mul_chunk!(y, yk, A, x, xk, side, chunks[c], call, β, skip)
     end
     return y
 end
@@ -298,9 +300,9 @@ function multrsp!(y::AbstractVector, A::SparseBlockLinearSystem{T}, u::AbstractV
     side = cols_side(A)
     (yk, yoff), (uk, uoff) = kernel_array(y), kernel_array(u)
     call = set_call!(side, promote_type(T, eltype(u)), α, yoff, uoff)
-    skip = iszero(α)
-    for chunk in side.chunks
-        tmul_chunk!(y, yk, A, u, uk, side, chunk, call, β, skip)
+    skip, chunks = iszero(α), side.chunks
+    foreach_index(length(chunks), use_threads(length(chunks), length(A.data), A.min_work)) do c
+        @inbounds tmul_chunk!(y, yk, A, u, uk, side, chunks[c], call, β, skip)
     end
     return y
 end
