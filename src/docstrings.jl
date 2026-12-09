@@ -43,6 +43,94 @@ julia> size(bsm.data)   # blocks (1, 1), (2, 1) and (2, 2): 4 + 6 + 9 entries
 SparseBlockLinearSystem
 
 """
+    mul!(y::AbstractVector, A::SparseBlockLinearSystem{<:Real}, x::AbstractVector) -> y
+    mul!(y::AbstractVector, A::SparseBlockLinearSystem{<:Real}, x::AbstractVector, α::Number, β::Number) -> y
+
+The product `y = A x`, or `y = α A x + β y`, of the **stored blocks** of `A`. A system holding a Hessian stores its
+block lower triangle, so this is not the product with the symmetric matrix that system represents. With `β = 0`, `y`
+is not read (a `NaN` in it is overwritten); with `α = 0`, `A` and `x` are not read.
+
+Each block product is computed in `promote_type(T, eltype(x))` and stored in `y`'s element type: `A` may be
+`Float32` with `Float64` vectors. `y` must not alias `x`. Allocation free once the first product on the structure
+has been made: that product builds the product plan of the structure (once for `A x` and once for `Aᵀ u`), which
+is stored in `A` and shared by its [`copy_structure`](@ref) copies; make it from one task. The products thread
+through Polyester (a weak dependency) over the system's `nchunks` chunks, when Polyester is loaded, more than one
+thread is available and `A` stores at least `min_work` entries (see [`SparseBlockLinearSystem`](@ref)).
+
+`A'` and `transpose(A)` give the products with `Aᵀ`. With `size`, `eltype` and these, `A` is the operator an
+iterative solver such as Krylov.jl's LSMR needs.
+
+# Example
+```jldoctest
+julia> using BlockLinearSystems, LinearAlgebra
+
+julia> A = SparseBlockLinearSystem{Float64}([(1, 1), (2, 1), (2, 2)], [1, 2], [2, 1]);
+
+julia> A.data .= 1:length(A.data);   # blocks (1, 1), (2, 1) and (2, 2), each stored column-major
+
+julia> Matrix(A)
+3×3 Matrix{Float64}:
+ 1.0  2.0  0.0
+ 3.0  5.0  7.0
+ 4.0  6.0  8.0
+
+julia> mul!(zeros(3), A, [1.0, 1.0, 1.0])
+3-element Vector{Float64}:
+  3.0
+ 15.0
+ 18.0
+
+julia> mul!(ones(3), A', [1.0, 0.0, 0.0], 2, 1)
+3-element Vector{Float64}:
+ 3.0
+ 5.0
+ 1.0
+```
+"""
+LinearAlgebra.mul!(::AbstractVector, ::SparseBlockLinearSystem{<:Real}, ::AbstractVector)
+
+"""
+    mul!(y::AbstractVector, A::SparseBlockLinearSystem{<:Real}, x::AbstractVector, α::Number, β::Number) -> y
+
+`y = α A x + β y`: see [`mul!(::AbstractVector, ::SparseBlockLinearSystem{<:Real}, ::AbstractVector)`](@ref).
+"""
+LinearAlgebra.mul!(::AbstractVector, ::SparseBlockLinearSystem{<:Real}, ::AbstractVector, ::Number, ::Number)
+
+"""
+    mul!(y::AbstractVector, A', u::AbstractVector) -> y
+    mul!(y::AbstractVector, A', u::AbstractVector, α::Number, β::Number) -> y
+
+The product `y = Aᵀ u`, or `y = α Aᵀ u + β y`, of the stored blocks of a [`SparseBlockLinearSystem`](@ref) `A`,
+for `A'` or `transpose(A)`; as [`mul!(::AbstractVector, ::SparseBlockLinearSystem{<:Real}, ::AbstractVector)`](@ref)
+in all else.
+"""
+LinearAlgebra.mul!(::AbstractVector, ::TransposedBlockSystem, ::AbstractVector)
+
+"""
+    mul!(y::AbstractVector, A', u::AbstractVector, α::Number, β::Number) -> y
+
+`y = α Aᵀ u + β y`: see [`mul!(::AbstractVector, ::TransposedBlockSystem, ::AbstractVector)`](@ref).
+"""
+LinearAlgebra.mul!(::AbstractVector, ::TransposedBlockSystem, ::AbstractVector, ::Number, ::Number)
+
+"""
+    adjoint(A::SparseBlockLinearSystem{<:Real})
+    transpose(A::SparseBlockLinearSystem{<:Real})
+
+`Aᵀ` (the entries are real, so the adjoint is the transpose), for its products with `mul!`: a lightweight wrapper
+of `A`, with `size` and `eltype`, which nothing else is defined on. The adjoint or transpose of the wrapper is
+`A` itself.
+"""
+Base.adjoint(::SparseBlockLinearSystem{<:Real})
+
+"""
+    transpose(A::SparseBlockLinearSystem{<:Real})
+
+`Aᵀ`, the same as `adjoint(A)` (above).
+"""
+Base.transpose(::SparseBlockLinearSystem{<:Real})
+
+"""
     DenseBlockLinearSystem{T}(rowblocksizes, columnblocksizes=rowblocksizes)
     DenseBlockLinearSystem{T}(data::AbstractMatrix{T}, rowblocksizes, columnblocksizes=rowblocksizes)
     DenseBlockLinearSystem(data::AbstractMatrix{T}, rowblocksizes, columnblocksizes=rowblocksizes)

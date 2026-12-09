@@ -1,0 +1,138 @@
+using Test, Random, LinearAlgebra, SparseArrays, Krylov
+using BlockLinearSystems
+using BlockLinearSystems: mulblocks!, multrsp!, TransposedBlockSystem, ProductPlan   # internal names
+include("fixtures/load.jl")
+using Main.ProductFixtures, Main.AllocFixtures
+
+# The block products y = α A x + β y and y = α Aᵀ u + β y of a SparseBlockLinearSystem, through mul!, against the
+# dense reference Matrix(A), on 1 thread (the threaded paths are in products_threaded.jl).
+
+const ALPHA_BETA = ((2.5, 0), (-1, 1), (0.5, -2), (0, 3))
+
+@testset "Products of the stored blocks: $name" for (name, rs, cs, coords) in product_patterns()
+    rng = Xoshiro(11)
+    A = random_system(rng, coords, rs, cs)
+    M = Matrix(A)
+    m, n = size(A)
+    x, u = randn(rng, n), randn(rng, m)
+    @test rel_ok(mul!(zeros(m), A, x), M * x, Float64)
+    @test rel_ok(mul!(zeros(n), A', u), M' * u, Float64)
+    for (α, β) in ALPHA_BETA
+        y0, z0 = randn(rng, m), randn(rng, n)
+        @test rel_ok(mul!(copy(y0), A, x, α, β), α * M * x + β * y0, Float64)
+        @test rel_ok(mul!(copy(z0), A', u, α, β), α * M' * u + β * z0, Float64)
+    end
+    # β = 0: y is not read, so a NaN in it is overwritten
+    @test rel_ok(mul!(fill(NaN, m), A, x, 2.5, 0), 2.5 * M * x, Float64)
+    @test rel_ok(mul!(fill(NaN, n), transpose(A), u, 2.5, 0), 2.5 * M' * u, Float64)
+    @test rel_ok(mul!(fill(NaN, m), A, x), M * x, Float64)
+    # The returned vector is y, and the internal kernels compute the same
+    y = zeros(m)
+    @test mul!(y, A, x) === y
+    @test mulblocks!(zeros(m), A, x, true, false) == y
+    @test multrsp!(zeros(n), A, u, true, false) == mul!(zeros(n), A', u)
+    # Warm products allocate nothing
+    @test warm_allocs(alloc_mul, zeros(m), A, x) == 0
+    @test warm_allocs(alloc_mul5, zeros(m), A, x, 0.5, -2) == 0
+    @test warm_allocs(alloc_mul, zeros(n), A', u) == 0
+    @test warm_allocs(alloc_mul5, zeros(n), A', u, 0.5, -2) == 0
+end
+
+@testset "Products: element types and views" begin
+    rng = Xoshiro(12)
+    _, rs, cs, coords = product_patterns()[2]
+    for TA in (Float64, Float32), TV in (Float64, Float32)
+        A = random_system(rng, coords, rs, cs; T=TA)
+        M = Matrix{promote_type(TA, TV)}(Matrix(A))
+        m, n = size(A)
+        x, u = randn(rng, TV, n), randn(rng, TV, m)
+        Tc = promote_type(TA, TV)
+        y, z = mul!(zeros(TV, m), A, x), mul!(zeros(TV, n), A', u)
+        @test eltype(y) == TV && eltype(z) == TV
+        @test rel_ok(y, M * x, TV) && rel_ok(z, M' * u, TV)
+        # Computed in the promoted type: a Float32 system with Float64 vectors is exact to Float64 rounding
+        @test rel_ok(mul!(zeros(Float64, m), A, x), M * x, Tc)
+        y0 = randn(rng, TV, m)
+        @test rel_ok(mul!(copy(y0), A, x, 0.5, -2), 0.5 * M * x - 2 * y0, TV)
+        # Contiguous views in and out
+        xb, ub, yb, zb = randn(rng, TV, n + 5), randn(rng, TV, m + 5), zeros(TV, m + 7), zeros(TV, n + 7)
+        xv, uv, yv, zv = view(xb, 3:n + 2), view(ub, 2:m + 1), view(yb, 4:m + 3), view(zb, 5:n + 4)
+        @test mul!(yv, A, xv) === yv && rel_ok(yv, M * xv, TV)
+        @test mul!(zv, A', uv) === zv && rel_ok(zv, M' * uv, TV)
+        @test all(iszero, yb[[1:3; m + 4:m + 7]]) && all(iszero, zb[[1:4; n + 5:n + 7]])
+        @test warm_allocs(alloc_mul, yv, A, xv) == 0
+        @test warm_allocs(alloc_mul5, zv, A', uv, 2, 1) == 0
+    end
+end
+
+@testset "Products: the transpose wrapper" begin
+    rng = Xoshiro(13)
+    _, rs, cs, coords = product_patterns()[4]
+    A = random_system(rng, coords, rs, cs; T=Float32)
+    W = A'
+    @test W isa TransposedBlockSystem{Float32, typeof(A)}
+    @test transpose(A) isa TransposedBlockSystem
+    @test (A')' === A && transpose(transpose(A)) === A && transpose(A)' === A && transpose(A')=== A
+    @test size(W) == reverse(size(A)) && size(W, 1) == size(A, 2) && size(W, 2) == size(A, 1) && size(W, 3) == 1
+    @test eltype(W) == Float32
+    u = randn(rng, Float32, size(A, 1))
+    @test mul!(zeros(Float32, size(A, 2)), A', u) == mul!(zeros(Float32, size(A, 2)), transpose(A), u)
+    # Nothing else: no `*`, no indexing, not an AbstractMatrix
+    @test !(A isa AbstractMatrix) && !(W isa AbstractMatrix)
+    @test_throws MethodError A * randn(size(A, 2))
+    @test_throws MethodError W * u
+    @test_throws MethodError W[1, 1]
+end
+
+@testset "Products: errors" begin
+    A = SparseBlockLinearSystem{Float64}([(1, 1), (2, 2)], [2, 3], [1, 4])
+    @test_throws DimensionMismatch("y has length 4, expected 5") mul!(zeros(4), A, zeros(5))
+    @test_throws DimensionMismatch("x has length 4, expected 5") mul!(zeros(5), A, zeros(4))
+    @test_throws DimensionMismatch("y has length 6, expected 5") mul!(zeros(6), A, zeros(5), 1, 1)
+    @test_throws DimensionMismatch("y has length 4, expected 5") mul!(zeros(4), A', zeros(5))
+    @test_throws DimensionMismatch("u has length 4, expected 5") mul!(zeros(5), A', zeros(4))
+    @test_throws DimensionMismatch("u has length 6, expected 5") mul!(zeros(5), A', zeros(6), 1, 0)
+end
+
+@testset "Products: the plan is built once and shared by copies" begin
+    rng = Xoshiro(14)
+    _, rs, cs, coords = product_patterns()[2]
+    # Compile everything on another system of the same type first, so that only the plan allocates
+    W = random_system(rng, coords, rs, cs)
+    warm_allocs(alloc_mul, zeros(size(W, 1)), W, randn(size(W, 2)))
+    warm_allocs(alloc_mul, zeros(size(W, 2)), W', randn(size(W, 1)))
+    A = random_system(rng, coords, rs, cs)
+    before = copy_structure(A)
+    @test A.plan.rows === nothing && A.plan.cols === nothing
+    m, n = size(A)
+    x, u = randn(rng, n), randn(rng, m)
+    @test alloc_mul(zeros(m), A, x) > 0
+    @test A.plan.rows !== nothing && A.plan.cols === nothing
+    @test alloc_mul(zeros(m), A, x) == 0
+    @test alloc_mul(zeros(n), A', u) > 0
+    @test alloc_mul(zeros(n), A', u) == 0
+    after = copy_structure(A)
+    for C in (before, after)
+        @test C.plan === A.plan
+        C.data .= A.data
+        @test alloc_mul(zeros(m), C, x) == 0
+        @test alloc_mul(zeros(n), C', u) == 0
+        @test mul!(zeros(m), C, x) == mul!(zeros(m), A, x)
+    end
+end
+
+@testset "Products: Krylov's LSMR runs on the system" begin
+    rng = Xoshiro(15)
+    _, rs, cs, coords = product_patterns()[4]   # the Jacobian shape: tall, full column rank
+    A = random_system(rng, coords, rs, cs)
+    M = Matrix(A)
+    @test rank(M) == size(A, 2)
+    b = randn(rng, size(A, 1))
+    x, stats = Krylov.lsmr(A, b; atol=1e-14, btol=1e-14)
+    @test stats.solved
+    # Compared on cost (rules.md 31); the solution to LSMR's own stopping rule, which leaves a relative error of about
+    # 6e-7 here whether it runs on A or on Matrix(A)
+    xs = M \ b
+    @test isapprox(norm(M * x - b)^2, norm(M * xs - b)^2; rtol=1e-12)
+    @test isapprox(x, xs; rtol=1e-5)
+end
