@@ -62,6 +62,45 @@ H_11 = @SMatrix [2.0 0.5; 0.5 3.0]
 block(bsm, 1, 1, Val(2), Val(2)) .+= H_11
 ```
 
+## Products with a `SparseBlockLinearSystem`
+
+A [`SparseBlockLinearSystem`](@ref) multiplies by its **stored blocks**: `mul!(y, A, x)` gives `y = A x` and
+`mul!(g, A', r)` gives `g = Aᵀ r`, the products an iterative least-squares solver needs from a Jacobian. A system
+holding a Hessian stores its block lower triangle, so for it these are products with that triangle, not with the
+symmetric matrix. Here a rectangular system: four row blocks of 2 rows (residuals), two column blocks of 3
+(variables).
+
+```@example products
+using BlockLinearSystems, LinearAlgebra
+coords = [(1, 1), (2, 1), (2, 2), (3, 2), (4, 1), (4, 2)]
+J = SparseBlockLinearSystem{Float64}(coords, [2, 2, 2, 2], [3, 3])
+J.data .= 1:length(J.data)
+x = [1.0, 0, 0, 0, 0, 1]
+y = mul!(zeros(8), J, x)
+```
+
+```@example products
+r = ones(8)
+g = mul!(zeros(6), J', r)          # J' (or transpose(J)) is a wrapper, not a copy
+g ≈ Matrix(J)' * r
+```
+
+The five-argument form accumulates, `y = α A x + β y`; with `β = 0` the old `y` is not read:
+
+```@example products
+mul!(y, J, x, 2.0, 1.0)            # y = 2 J x + y
+```
+
+The first product builds the system's product plan and stores it in the system (shared by its
+[`copy_structure`](@ref) copies); later products allocate nothing. With Polyester loaded, the products thread
+over the system's `nchunks` chunks when more than one thread is available and the system stores at least `min_work`
+entries; both are keywords of the constructor:
+
+```julia
+using Polyester
+J = SparseBlockLinearSystem{Float64}(coords, [2, 2, 2, 2], [3, 3]; nchunks=Threads.nthreads(), min_work=0)
+```
+
 ## Reusing Structure Across Threads
 
 When parallelizing Hessian assembly across threads, [`copy_structure`](@ref) creates a lightweight clone that shares the immutable index arrays (`indices`, `indicestransposed`, `rowblocksizes`, `columnblocksizes`) while allocating a separate `data` vector per thread:
