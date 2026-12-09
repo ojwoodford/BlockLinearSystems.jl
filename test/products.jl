@@ -1,6 +1,6 @@
 using Test, Random, LinearAlgebra, SparseArrays, Krylov
 using BlockLinearSystems
-using BlockLinearSystems: mulblocks!, multrsp!, TransposedBlockSystem, ProductPlan   # internal names
+using BlockLinearSystems: mulblocks!, multrsp!, TransposedBlockSystem, ProductPlan, PRODUCT_SHORT_RUN, PRODUCT_STATIC_MAX   # internal names
 include("fixtures/load.jl")
 using Main.ProductFixtures, Main.AllocFixtures
 
@@ -36,6 +36,48 @@ const ALPHA_BETA = ((2.5, 0), (-1, 1), (0.5, -2), (0, 3))
     @test warm_allocs(alloc_mul5, zeros(m), A, x, 0.5, -2) == 0
     @test warm_allocs(alloc_mul, zeros(n), A', u) == 0
     @test warm_allocs(alloc_mul5, zeros(n), A', u, 0.5, -2) == 0
+end
+
+# The items of a built side: (number of per-run pairs, blocks covered by run-time items)
+side_items(side) = (sum(c -> length(c.pairs), side.chunks), sum(c -> sum(length, c.loops; init=0), side.chunks))
+
+@testset "Products: the plan serves each segment per run or by the run-time loop" begin
+    rng = Xoshiro(16)
+    pats = Dict(p[1] => p for p in product_patterns())
+    sides(name) = (A = random_system(rng, pats[name][4], pats[name][2], pats[name][3]);
+                   mul!(zeros(size(A, 1)), A, randn(size(A, 2))); mul!(zeros(size(A, 2)), A', randn(size(A, 1)));
+                   (A.plan.rows, A.plan.cols))
+    # Long runs of sizes up to 32: per run only, static loops included
+    for name in ("two sizes in long runs", "Jacobian", "sizes 9 to 32", "columns crossing several row runs")
+        for side in sides(name)
+            np, nl = side_items(side)
+            @test np > 0 && nl == 0
+        end
+    end
+    # Shuffled sizes: runs of about one block, so the run-time loop serves (nearly) everything
+    for side in sides("shuffled sizes")
+        np, nl = side_items(side)
+        @test nl > length(side.starts) ÷ 2
+    end
+    # A size above 32: every segment has a pair with a size above 32 (row sizes 3, 40; column sizes 33, 2), which
+    # sends the whole segment to the run-time loop
+    rows, cols = sides("a size above 32")
+    @test side_items(rows) == (0, 11) && side_items(cols) == (0, 11)
+    @test PRODUCT_STATIC_MAX == 32
+    # Exactly PRODUCT_SHORT_RUN stored blocks per pair: per run; one fewer: the run-time loop
+    for nb in (PRODUCT_SHORT_RUN, PRODUCT_SHORT_RUN - 1)
+        # A run of nb row blocks of 2, each storing one block of a run of column blocks of 3; then a row run of 4
+        # with nothing stored (no pairs: per run, with no work)
+        rs, cs = [fill(2, nb); fill(4, 2)], fill(3, 6)
+        A = random_system(rng, [(i, mod1(i, 6)) for i in 1:nb], rs, cs)
+        M = Matrix(A)
+        x, u = randn(rng, size(A, 2)), randn(rng, size(A, 1))
+        @test rel_ok(mul!(zeros(size(A, 1)), A, x), M * x, Float64)
+        @test rel_ok(mul!(zeros(size(A, 2)), A', u), M' * u, Float64)
+        np, nl = side_items(A.plan.rows)
+        @test (np, nl) == (nb == PRODUCT_SHORT_RUN ? (1, 0) : (0, nb))
+        @test A.plan.rows.chunks[1].blocks == 1:nb + 2
+    end
 end
 
 @testset "Products: element types and views" begin

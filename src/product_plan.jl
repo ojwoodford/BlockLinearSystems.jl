@@ -6,21 +6,50 @@
 # The two sides are the same construction on the two CSC index matrices: each lists, per block of its side ("own"
 # blocks), the stored blocks of that block, by the other side's block, with each stored block's start in `data`.
 
+# Static kernels serve block sizes up to this in each dimension; a larger size is served by the run-time loop. BM1
+# (improvements.md item 20) measured static kernels to 32 and no further.
+const PRODUCT_STATIC_MAX = 32
+# Per-run dispatch serves a segment of a run when its stored blocks number at least this many times its pairs;
+# otherwise the run-time loop serves it. A starting value, not yet measured (rules.md 26): BM2's break-even was 2 blocks
+# per pair for `A x` and 4 for `Aᵀ u`.
+const PRODUCT_SHORT_RUN = 4
+
+# A pair (run of own blocks, run of the other side's blocks) of a segment: one dynamically dispatched call of a kernel
+# static in both block sizes, `vown` and `vother` (`Val`s, held as `Any` so that the call dispatches on them and
+# boxes nothing). `own0` and `other0` are the first blocks of the two runs, `ownstart0` and `otherstart0` their first
+# scalar indices. `segs` lists (own block, first and last position in the CSC) of the stored blocks of each own
+# block of the segment that lie in the other run: an own block's offset is `ownstart0 + (b - own0) × own size`, the
+# other's likewise.
+mutable struct RunPair
+    vown::Any
+    vother::Any
+    own0::Int
+    ownstart0::Int
+    other0::Int
+    otherstart0::Int
+    segs::Vector{Int}
+end
+
 # One chunk of a side: a contiguous range of the side's blocks, whose entries of the output only this chunk writes,
 # and its work.
+#   pairs: per-run items, one dynamically dispatched call of a static kernel each
 #   loops: run-time items, ranges of the side's blocks, run by the run-time loop (sizes read per block)
 struct ProductChunk
     blocks::UnitRange{Int}
+    pairs::Vector{RunPair}
     loops::Vector{UnitRange{Int}}
 end
 
 # One side of the plan.
 #   starts: the first scalar index of each own block, and one past the last (length + 1 entries)
 #   otherstarts: the first scalar index of each of the other side's blocks
+#   calls: the scalars of a product that its per-run kernels read (`ProductCall`s, one per compute type), held here
+#          because a dynamically dispatched call would box them
 struct ProductSide
     chunks::Vector{ProductChunk}
     starts::Vector{Int}
     otherstarts::Vector{Int}
+    calls::Vector{Any}
 end
 
 mutable struct ProductPlan
@@ -37,16 +66,55 @@ function build_product_side(own::BlockRLE, other::BlockRLE, ptr::Vector{Int}, id
     for b in 1:length(own)
         starts[b + 1] = starts[b] + own[b]
     end
+    otherstarts = computestartindices(other)
+    otherrun = Vector{Int}(undef, length(other))
+    for r in 1:nruns(other), b in runblockrange(other, r)
+        otherrun[b] = r
+    end
     chunks = ProductChunk[]
     for blocks in balanced_chunks(own, other, ptr, idx, nchunks)
-        loops = UnitRange{Int}[]
+        pairs, loops = RunPair[], UnitRange{Int}[]
         for l in 1:nruns(own)
             seg = intersect(runblockrange(own, l), blocks)
-            isempty(seg) || push_loop!(loops, seg)
+            isempty(seg) && continue
+            segment_items!(pairs, loops, seg, l, own, other, otherrun, starts, otherstarts, ptr, idx)
         end
-        push!(chunks, ProductChunk(blocks, loops))
+        push!(chunks, ProductChunk(blocks, pairs, loops))
     end
-    return ProductSide(chunks, starts, computestartindices(other))
+    return ProductSide(chunks, starts, otherstarts, Any[])
+end
+
+# The items of the segment `seg` of own run `l`: its pairs, one per run of the other side that its stored blocks
+# touch, if it is served per run, else one run-time item. Per run when both block sizes of every pair are at most
+# PRODUCT_STATIC_MAX and the segment's stored blocks number at least PRODUCT_SHORT_RUN per pair.
+function segment_items!(pairs, loops, seg, l, own, other, otherrun, starts, otherstarts, ptr, idx)
+    bypair = Dict{Int, Vector{Int}}()   # other run => segs
+    for b in seg
+        k = ptr[b]
+        while k < ptr[b + 1]
+            r = otherrun[idx[k]]
+            k2 = k
+            while k2 + 1 < ptr[b + 1] && otherrun[idx[k2 + 1]] == r
+                k2 += 1
+            end
+            append!(get!(Vector{Int}, bypair, r), (b, k, k2))
+            k = k2 + 1
+        end
+    end
+    nstored = ptr[last(seg) + 1] - ptr[first(seg)]
+    perrun = runblocksize(own, l) <= PRODUCT_STATIC_MAX && nstored >= PRODUCT_SHORT_RUN * length(bypair) &&
+             all(r -> runblocksize(other, r) <= PRODUCT_STATIC_MAX, keys(bypair))
+    if !perrun
+        push_loop!(loops, seg)
+        return nothing
+    end
+    own0 = first(runblockrange(own, l))
+    for r in sort!(collect(keys(bypair)))
+        other0 = first(runblockrange(other, r))
+        push!(pairs, RunPair(Val(runblocksize(own, l)), Val(runblocksize(other, r)), own0, starts[own0], other0,
+                             otherstarts[other0], bypair[r]))
+    end
+    return nothing
 end
 
 # Add the run-time item `seg` to `loops`, merged with the last one if the two are adjacent
