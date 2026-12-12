@@ -741,7 +741,7 @@ end
     w = SVector{D, T}(ntuple(k -> @inbounds(W[k, jw]), Val(D)))
     @inbounds @simd ivdep for i in lo:hi
         S[s0 + i, j] -= sum(ntuple(k -> @inbounds(Ct[i, k] * w[k]), Val(D)))
-    end
+    end  # COV_EXCL_LINE (the end of a @simd loop is never counted)
     return nothing
 end
 @inline function subtract_run!(S::Matrix{T}, s0::Int, j::Int, Ct::Matrix{T}, W::Matrix{T}, jw::Int, lo::Int, hi::Int, d::Int) where T
@@ -749,7 +749,7 @@ end
         w = W[k, jw]
         @simd ivdep for i in lo:hi
             S[s0 + i, j] -= Ct[i, k] * w
-        end
+        end  # COV_EXCL_LINE (the end of a @simd loop is never counted)
     end
     return nothing
 end

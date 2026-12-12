@@ -91,7 +91,7 @@ function reduce_block_qr!(ws::ReduceBlockQRWorkspace{T}, E::AbstractMatrix{T}, C
             c = cols[j]
             @simd ivdep for i in 1:n
                 ws.B[ws.rows + i, c] = C[i0 + i, j]
-            end
+            end  # COV_EXCL_LINE (the end of a @simd loop is never counted)
         end
         for i in 1:n
             ws.qB[ws.rows + i] = r[i0 + i]
@@ -117,7 +117,7 @@ function triangularize_block!(E::AbstractMatrix{T}, C::AbstractMatrix{T}, r::Abs
         s_sub = zero(T)
         @simd for i in k:M
             s_sub += abs2(E[i, k])
-        end
+        end  # COV_EXCL_LINE (the end of a @simd loop is never counted)
         nrm = sqrt(s_sub)
         a = E[k, k]
         beta = a >= zero(T) ? -nrm : nrm
@@ -125,7 +125,7 @@ function triangularize_block!(E::AbstractMatrix{T}, C::AbstractMatrix{T}, r::Abs
         scale = inv(a - beta)
         @simd ivdep for i in k + 1:M
             E[i, k] *= scale
-        end
+        end  # COV_EXCL_LINE (the end of a @simd loop is never counted)
         tau = (beta - a) / beta
         for j in k + 1:d
             reflect!(E, j, E, k, tau, M)
@@ -151,12 +151,12 @@ end
         s = Y[k, j]
         @simd for i in k + 1:M
             s += V[i, k] * Y[i, j]
-        end
+        end  # COV_EXCL_LINE (the end of a @simd loop is never counted)
         s *= tau
         Y[k, j] -= s
         @simd ivdep for i in k + 1:M
             Y[i, j] -= s * V[i, k]
-        end
+        end  # COV_EXCL_LINE (the end of a @simd loop is never counted)
     end
     return nothing
 end
@@ -174,12 +174,12 @@ function fold_rows!(ws::ReduceBlockQRWorkspace{T}) where T
         s = q[j]
         @simd for i in 1:k
             s += B[i, j] * qB[i]
-        end
+        end  # COV_EXCL_LINE (the end of a @simd loop is never counted)
         s *= tau
         q[j] -= s
         @simd ivdep for i in 1:k
             qB[i] -= s * B[i, j]
-        end
+        end  # COV_EXCL_LINE (the end of a @simd loop is never counted)
     end
     @inbounds for i in 1:k
         ws.rss += abs2(qB[i])
