@@ -7,7 +7,7 @@ const PUBLIC_API = sort([
     :SchurStructure, :SchurJacobianStructure, :SchurBlockHessian, :SchurBlockJacobian,
     :addblock!, :block, :blockentry, :blockorder, :block_sparse_nnz, :blockrange, :blocksizes,
     :build_schur_pattern, :copy_structure, :computestartindices, :find_diag_inds, :nblocks, :nretained,
-    :reduce_block!, :reduce_block_workspace, :residual_block, :schur_complement!, :schur_complement_workspace, :sparse_with_map, :symmetrifyfull, :symmetrifyfull!,
+    :reduce_block!, :reduce_block_workspace, :reduce_block_qr!, :reduce_block_qr_workspace, :reduced_factor!, :residual_block, :schur_complement!, :schur_complement_workspace, :sparse_with_map, :symmetrifyfull, :symmetrifyfull!,
     :fromthreadargs, :threadargs, :uniformscaling!, :zero!,
 ])
 

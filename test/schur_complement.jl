@@ -114,3 +114,57 @@ end
         @test (@allocated reduce_block!(S, g, E, C, be, cols, ws)) == 0
     end
 end
+
+# reduce_block_qr! (the Jacobian form): blocks of rows reduced one at a time into a running triangular factor, against the
+# Schur complement and reduced gradient of the whole Jacobian
+@testset "reduce_block_qr!, $T, nr = $nr" for T in (Float64, Float32), nr in (1, 5, 40)
+    rng = MersenneTwister(9)
+    ws, ws2 = reduce_block_qr_workspace(T, nr), reduce_block_qr_workspace(T, nr)
+    R, q = fill(T(NaN), nr + 1, nr), fill(NaN, nr + 1)
+    R2, q2 = copy(R), copy(q)
+    alloc(ws, E, C, r, cols) = @allocated reduce_block_qr!(ws, E, C, r, cols)
+    S, g, rss = zeros(nr, nr), zeros(nr), 0.0
+    nblk = 30
+    for b in 1:nblk
+        d = (0, 1, 3, 9)[mod1(b, 4)]
+        M = b == 7 ? 150 : d + rand(rng, 0:6)   # one block longer than the buffer
+        cols = b == 5 ? Int[] : randperm(rng, nr)[1:rand(rng, 1:nr)]   # in any order
+        E, C, r = randn(rng, T, M, d), randn(rng, T, M, length(cols)), randn(rng, M)
+        P = Matrix{Float64}(I, M, M)
+        E64, C64 = Float64.(E), Float64.(C)
+        d > 0 && (P -= E64 * pinv(E64))
+        S[cols, cols] += C64' * P * C64
+        g[cols] += C64' * P * r
+        rss += r' * P * r
+        into = isodd(b) ? ws : ws2   # two workspaces, joined below
+        @test reduce_block_qr!(into, E, C, r, cols)
+    end
+    reduced_factor!(R2, q2, ws2)
+    @test reduce_block_qr!(ws, zeros(T, nr + 1, 0), R2, q2, 1:nr)
+    reduced_factor!(R, q, ws)
+    tol = 1000 * eps(T)
+    @test istriu(R)
+    @test norm(Float64.(R)' * R - S) <= tol * norm(S)
+    @test norm(Float64.(R)' * q - g) <= tol * sqrt(tr(S)) * sqrt(rss)
+    @test norm(q) ≈ sqrt(rss) rtol=tol
+    # Reading it changes nothing
+    @test reduced_factor!(similar(R), similar(q), ws) == R
+    # Again after zero!, and no allocation
+    zero!(ws)
+    @test all(iszero, reduced_factor!(R, q, ws)) && all(iszero, q)
+    E, C, r, cols = randn(rng, T, 150, 2), randn(rng, T, 150, nr), randn(rng, 150), collect(1:nr)
+    alloc(ws, E, C, r, cols)
+    @test alloc(ws, randn(rng, T, 150, 2), C, r, cols) == 0
+    @test (@allocated reduced_factor!(R, q, ws)) == 0
+    # Refused: rank deficient, fewer rows than dimensions, not finite; nothing is added
+    before = copy(reduced_factor!(R, q, ws))
+    C, r = randn(rng, T, 4, nr), randn(rng, 4)
+    @test !reduce_block_qr!(ws, ones(T, 4, 2), copy(C), copy(r), cols)
+    @test !reduce_block_qr!(ws, randn(rng, T, 4, 5), copy(C), copy(r), cols)
+    @test !reduce_block_qr!(ws, fill(T(Inf), 4, 1), copy(C), copy(r), cols)
+    @test reduced_factor!(R, q, ws) == before
+    @test_throws DimensionMismatch reduce_block_qr!(ws, zeros(T, 4, 1), zeros(T, 3, nr), zeros(4), cols)
+    @test_throws BoundsError reduce_block_qr!(ws, randn(rng, T, 4, 1), zeros(T, 4, 1), zeros(4), [nr + 1])
+    @test_throws DimensionMismatch reduced_factor!(zeros(T, nr, nr), zeros(nr), ws)
+end
+@test_throws ArgumentError reduce_block_qr_workspace(Float64, 0)

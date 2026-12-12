@@ -17,6 +17,7 @@ export block, blocksizes, nblocks, blockrange, zero!, copy_structure, uniformsca
 export symmetrifyfull, symmetrifyfull!, sparse_with_map, block_sparse_nnz, computestartindices, find_diag_inds
 export SchurStructure, SchurJacobianStructure, blockorder, nretained
 export SchurBlockHessian, SchurBlockJacobian, build_schur_pattern, schur_complement!, schur_complement_workspace, reduce_block!, reduce_block_workspace
+export reduce_block_qr!, reduce_block_qr_workspace, reduced_factor!
 export addblock!, blockentry, residual_block
 export threadargs, fromthreadargs
 
@@ -37,6 +38,7 @@ include("schur_jacobian.jl")
 include("schur_description.jl")
 include("qr_reduction.jl")
 include("qr_reduced.jl")
+include("qr_block_reduction.jl")
 include("diagonal_blocks.jl")
 include("schur_assembly.jl")
 include("linear_systems.jl")
