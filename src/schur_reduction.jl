@@ -612,3 +612,37 @@ function backsubstitute_group!(
     end
     return nothing
 end
+
+"""
+    schur_complement_workspace(H::SchurBlockHessian{T, Matrix{T}})
+
+The workspace of [`schur_complement!`](@ref) for Hessians of the structure of `H`: build it once and pass it to each call.
+"""
+schur_complement_workspace(H::SchurBlockHessian{T, Matrix{T}}) where T =
+    SchurReductionWorkspace{T}(H.structure, isempty(H.structure.chunks) ? 1 : length(H.structure.chunks[1]))
+
+"""
+    schur_complement!(S::Matrix{T}, g_S, H::SchurBlockHessian{T, Matrix{T}}, b, workspace = schur_complement_workspace(H)) -> Bool
+
+The Schur complement of the eliminated blocks of `H`, undamped: `S = R - Σₑ Cₑᵀ Eₑ⁻¹ Cₑ` (both triangles written) and
+`g_S = b_r - Σₑ Cₑᵀ Eₑ⁻¹ b_e`, `b` in the layout of `H` (the retained entries, then the eliminated ones). This is the
+system in the retained variables of a problem whose eliminated variables are solved exactly at each retained point
+(variable projection, NLLSModel's `reduction = :project`), the damping left to its solver. Returns `false`, `S` and
+`g_S` then undefined, if an eliminated block is singular or not positive definite. `H` and `b` are not changed. With
+the workspace given, it allocates nothing.
+"""
+function schur_complement!(S::Matrix{T}, g_S::AbstractVector, H::SchurBlockHessian{T, Matrix{T}}, b::AbstractVector,
+        ws::SchurReductionWorkspace{T}=schur_complement_workspace(H)) where T
+    st = H.structure
+    nr = st.nr
+    ne = length(b) - nr
+    size(S) == (nr, nr) || throw(DimensionMismatch("S is $(size(S)); the reduced system is $nr × $nr"))
+    length(g_S) == nr || throw(DimensionMismatch("g_S has length $(length(g_S)); the reduced system has $nr entries"))
+    ne == sum(Int, st.e_dims; init=0) || throw(DimensionMismatch("b has length $(length(b)); the Hessian has $(nr + sum(Int, st.e_dims; init=0)) entries"))
+    reset_schur_dense!(S, H.R, UnitScale(nr), 0.0, ws)
+    reduce_schur_dense!(S, g_S, view(b, 1:nr), view(b, nr+1:nr+ne), UnitScale(ne), 0.0, st, H.E_data, H.C_data, ws) || return false
+    @inbounds for j in 1:nr, i in 1:j-1
+        S[j, i] = S[i, j]
+    end
+    return true
+end
