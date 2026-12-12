@@ -92,6 +92,8 @@ SchurBlockHessian
 addblock!
 schur_complement!
 schur_complement_workspace
+reduce_block!
+reduce_block_workspace
 LinearAlgebra.dot(::AbstractVector{<:Real}, ::SchurBlockHessian{<:Real}, ::AbstractVector{<:Real})
 ```
 
