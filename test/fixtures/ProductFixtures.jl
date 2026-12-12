@@ -4,7 +4,7 @@ module ProductFixtures
 
 using BlockLinearSystems, Random, LinearAlgebra
 
-export product_patterns, shared_variable_pattern, random_system, rel_ok, product_rtol, gram_reference
+export product_patterns, shared_variable_pattern, random_system, rel_ok, product_rtol, gram_reference, masked_ok
 
 # A system with the given stored block coordinates and sizes, filled with random values
 function random_system(rng::AbstractRNG, coords, rs, cs; T::Type=Float64, kw...)
@@ -20,6 +20,18 @@ random_coords(rng, nr, nc, f) = [(i, j) for i in 1:nr for j in 1:nc if rand(rng)
 product_rtol(::Type{Float64}) = 1e-12
 product_rtol(::Type{Float32}) = 1f-5
 rel_ok(a, b, T) = norm(a - b) <= product_rtol(T) * max(norm(b), floatmin(T))
+
+# The block diagonal `Dm` from a masked call: each selected block exactly the block of `D` (the same kernels, so the
+# same rounding), each other block still `fill` throughout
+function masked_ok(Dm, D, cs, mask, fill=NaN)
+    o = 0
+    for (d, b) in zip(cs, mask)
+        r = o + 1:o + d^2
+        (b ? Dm[r] == D[r] : all(isequal(fill), Dm[r])) || return false
+        o += d^2
+    end
+    return o == length(Dm)
+end
 
 # The diagonal blocks of Matrix(A)' * Matrix(A), in Float64, flat as gram_diagonal_blocks! stores them
 function gram_reference(A)

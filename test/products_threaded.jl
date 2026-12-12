@@ -29,6 +29,9 @@ rethread(A; kw...) = SparseBlockLinearSystem{eltype(A)}(copy(A.data), A.indices,
     D = gram_diagonal_blocks!(zeros(sum(abs2, cs)), A)
     @test rel_ok(D, gram_reference(A), Float64) && rel_ok(D, gram_diagonal_blocks!(zeros(length(D)), S), Float64)
     @test threaded_allocs_ok(warm_allocs(alloc_gram, D, A))
+    mask = rand(rng, Bool, length(cs))
+    @test masked_ok(gram_diagonal_blocks!(fill(NaN, length(D)), A, mask), D, cs, mask)
+    @test threaded_allocs_ok(warm_allocs(alloc_gram_mask, D, A, mask))
     for side in (A.plan.rows, A.plan.cols)
         k = length(side.chunks)
         @test 1 <= k <= nt

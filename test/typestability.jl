@@ -54,6 +54,7 @@ end
     @inferred mul!(y, A', x)
     @inferred mul!(y, A', x, 2.0, 1.0)
     @inferred gram_diagonal_blocks!(zeros(34), A)
+    @inferred gram_diagonal_blocks!(zeros(34), A, trues(length(A.columnblocksizes)))
     @test blockrange(5, 3) === 5:7
     @test blockrange(5, static(3)) == 5:7
     @test blockrange(UInt8(5), UInt8(200)) == 5:204
