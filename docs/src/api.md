@@ -90,6 +90,8 @@ build_schur_pattern
 ```@docs
 SchurBlockHessian
 addblock!
+schur_complement!
+schur_complement_workspace
 LinearAlgebra.dot(::AbstractVector{<:Real}, ::SchurBlockHessian{<:Real}, ::AbstractVector{<:Real})
 ```
 

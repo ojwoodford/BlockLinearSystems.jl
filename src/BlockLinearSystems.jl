@@ -16,7 +16,7 @@ export SparseBlockLinearSystem, DenseBlockLinearSystem, TransposedPattern, Block
 export block, blocksizes, nblocks, blockrange, zero!, copy_structure, uniformscaling!
 export symmetrifyfull, symmetrifyfull!, sparse_with_map, block_sparse_nnz, computestartindices, find_diag_inds
 export SchurStructure, SchurJacobianStructure, blockorder, nretained
-export SchurBlockHessian, SchurBlockJacobian, build_schur_pattern
+export SchurBlockHessian, SchurBlockJacobian, build_schur_pattern, schur_complement!, schur_complement_workspace
 export addblock!, blockentry, residual_block
 export threadargs, fromthreadargs
 
