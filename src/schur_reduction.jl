@@ -646,3 +646,138 @@ function schur_complement!(S::Matrix{T}, g_S::AbstractVector, H::SchurBlockHessi
     end
     return true
 end
+
+# The scratch of `reduce_block!`: the block's inverse (or factor, above D_STATIC), W = E⁻¹ C, E⁻¹ b_e, Cᵀ (one column per
+# eliminated entry, so that a run of retained entries is contiguous) and the runs of consecutive entries of `cols`
+mutable struct ReduceBlockWorkspace{T}
+    F::Matrix{T}
+    W::Matrix{T}
+    z::Vector{T}
+    Ct::Matrix{T}
+    runs::Vector{Int}   # the position in `cols` of the first entry of each run, then m + 1
+end
+
+"""
+    reduce_block_workspace(T, dmax, mmax)
+
+The workspace of [`reduce_block!`](@ref) for eliminated blocks of up to `dmax` dimensions coupled to up to `mmax`
+retained entries, in element type `T`. It grows, allocating, if a call needs more.
+"""
+reduce_block_workspace(::Type{T}, dmax::Integer, mmax::Integer) where T =
+    ReduceBlockWorkspace{T}(zeros(T, dmax, dmax), zeros(T, dmax, mmax), zeros(T, dmax), zeros(T, mmax, dmax), zeros(Int, mmax + 1))
+
+"""
+    reduce_block!(S::Matrix{T}, g_S, E, C, b_e, cols, workspace) -> Bool
+
+Reduce one eliminated block into a dense reduced system, undamped: `S[cols, cols] -= Cᵀ E⁻¹ C` (the upper triangle of
+`S`: `cols` must be increasing) and `g_S[cols] -= Cᵀ E⁻¹ b_e`. `E` is the block's `d × d` Hessian (its upper triangle is
+read), `C` its `d × m` coupling to the `m` retained entries `cols` of `S`, `b_e` its gradient (`d`). This is the Schur
+complement of [`schur_complement!`](@ref) one eliminated block at a time, for a caller that reduces each block as soon
+as it is assembled and keeps none (NLLSModel's `reduction = :project` with immediate reduction). Returns `false`, and
+writes nothing, if `E` is not numerically positive definite. With a large enough workspace
+([`reduce_block_workspace`](@ref)) it allocates nothing. It is fastest when `cols` is made of runs of consecutive entries.
+"""
+function reduce_block!(S::Matrix{T}, g_S::AbstractVector, E::AbstractMatrix, C::AbstractMatrix, b_e::AbstractVector,
+        cols::AbstractVector{<:Integer}, ws::ReduceBlockWorkspace{T}) where T
+    d = size(E, 1)
+    m = length(cols)
+    (size(E, 2) == d && size(C) == (d, m) && length(b_e) == d) ||
+        throw(DimensionMismatch("E is $(size(E)), C $(size(C)), b_e $(length(b_e)) and cols $m: expected d × d, d × m, d and m"))
+    size(ws.F, 1) < d && (ws.F = zeros(T, d, d); ws.z = zeros(T, d))
+    if size(ws.W, 1) < d || size(ws.W, 2) < m
+        dn, mn = max(d, size(ws.W, 1)), max(m, size(ws.W, 2))
+        ws.W = zeros(T, dn, mn)
+        ws.Ct = zeros(T, mn, dn)
+        resize!(ws.runs, mn + 1)
+    end
+    m == 0 || (checkbounds(S, cols[1], cols[1]); checkbounds(S, cols[m], cols[m]); checkbounds(g_S, cols[m]))
+    return dispatch_dim(s_de -> reduce_block_kernel!(S, g_S, E, C, b_e, cols, ws, s_de), d)
+end
+
+# E⁻¹ C into W and E⁻¹ b_e into z; false if E is not numerically positive definite (the stored-block reduction's checks)
+@inline function solve_block!(ws::ReduceBlockWorkspace{T}, E, C, b_e, m::Int, ::StaticInt{D}) where {T, D}
+    Es = SMatrix{D, D, T, D * D}(ntuple(Val(D * D)) do k
+        i = (k - 1) % D + 1
+        j = (k - 1) ÷ D + 1
+        @inbounds T(i <= j ? E[i, j] : E[j, i])
+    end)
+    res = inv_sym_block(Es, one(T), zero(SVector{D, T}))
+    res.success || return false
+    z = res.invH * SVector{D, T}(ntuple(i -> @inbounds(T(b_e[i])), Val(D)))
+    @inbounds for i in 1:D
+        ws.z[i] = z[i]
+    end
+    @inbounds for j in 1:m
+        w = res.invH * SVector{D, T}(ntuple(i -> @inbounds(T(C[i, j])), Val(D)))
+        for i in 1:D
+            ws.W[i, j] = w[i]
+        end
+    end
+    return true
+end
+function solve_block!(ws::ReduceBlockWorkspace{T}, E, C, b_e, m::Int, d::Int) where T
+    F = view(ws.F, 1:d, 1:d)
+    @inbounds for j in 1:d, i in 1:j
+        F[i, j] = E[i, j]
+    end
+    _, info = LinearAlgebra.LAPACK.potrf!('U', F)
+    info == 0 || return false
+    @inbounds for i in 1:d
+        ratio = abs2(F[i, i]) / Float64(E[i, i])
+        (isfinite(ratio) && ratio > singular_tol(T)) || return false
+    end
+    W = view(ws.W, 1:d, 1:m)
+    copyto!(W, C)
+    @inbounds for i in 1:d
+        ws.z[i] = b_e[i]
+    end
+    LinearAlgebra.LAPACK.potrs!('U', F, W)
+    LinearAlgebra.LAPACK.potrs!('U', F, reshape(view(ws.z, 1:d), d, 1))
+    return true
+end
+
+# S[s0 + i, j] -= Σₖ Ct[i, k] w[k] for i in lo:hi
+@inline function subtract_run!(S::Matrix{T}, s0::Int, j::Int, Ct::Matrix{T}, W::Matrix{T}, jw::Int, lo::Int, hi::Int, ::StaticInt{D}) where {T, D}
+    w = SVector{D, T}(ntuple(k -> @inbounds(W[k, jw]), Val(D)))
+    @inbounds @simd ivdep for i in lo:hi
+        S[s0 + i, j] -= sum(ntuple(k -> @inbounds(Ct[i, k] * w[k]), Val(D)))
+    end  # COV_EXCL_LINE (the end of a @simd loop is never counted)
+    return nothing
+end
+@inline function subtract_run!(S::Matrix{T}, s0::Int, j::Int, Ct::Matrix{T}, W::Matrix{T}, jw::Int, lo::Int, hi::Int, d::Int) where T
+    @inbounds for k in 1:d
+        w = W[k, jw]
+        @simd ivdep for i in lo:hi
+            S[s0 + i, j] -= Ct[i, k] * w
+        end  # COV_EXCL_LINE (the end of a @simd loop is never counted)
+    end
+    return nothing
+end
+
+function reduce_block_kernel!(S::Matrix{T}, g_S, E, C, b_e, cols, ws::ReduceBlockWorkspace{T}, s_de::Union{StaticInt, Int}) where T
+    m = length(cols)
+    solve_block!(ws, E, C, b_e, m, s_de) || return false
+    Ct, W, z, runs = ws.Ct, ws.W, ws.z, ws.runs
+    nruns = 0
+    @inbounds for j in 1:m
+        acc = 0.0
+        for k in 1:dimval(s_de)
+            Ct[j, k] = C[k, j]
+            acc += Float64(C[k, j]) * Float64(z[k])
+        end
+        g_S[cols[j]] -= acc
+        if j == 1 || cols[j] != cols[j - 1] + 1
+            nruns += 1
+            runs[nruns] = j
+        end
+    end
+    @inbounds runs[nruns + 1] = m + 1
+    @inbounds for q in 1:nruns, j in runs[q]:runs[q + 1] - 1
+        cj = Int(cols[j])
+        for p in 1:q
+            lo = runs[p]
+            subtract_run!(S, Int(cols[lo]) - lo, cj, Ct, W, j, lo, p == q ? j : runs[p + 1] - 1, s_de)
+        end
+    end
+    return true
+end

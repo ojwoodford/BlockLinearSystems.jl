@@ -92,6 +92,8 @@ SchurBlockHessian
 addblock!
 schur_complement!
 schur_complement_workspace
+reduce_block!
+reduce_block_workspace
 LinearAlgebra.dot(::AbstractVector{<:Real}, ::SchurBlockHessian{<:Real}, ::AbstractVector{<:Real})
 ```
 
@@ -105,6 +107,9 @@ LinearAlgebra.dot(::AbstractVector{<:Real}, ::SchurBlockHessian{<:Real}, ::Abstr
 SchurBlockJacobian
 blockentry
 residual_block
+reduce_block_qr!
+reduce_block_qr_workspace
+reduced_factor!
 ```
 
 ## Threading
