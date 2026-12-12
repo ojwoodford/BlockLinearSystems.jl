@@ -58,10 +58,11 @@ end
             for (λ, sc) in ((0.0, nothing), (1e-3 * md, nothing), (0.3, abs.(diag(p.H))))
                 dampen!(on, λ, sc); dampen!(off, λ, sc)
                 @test solve!(on, s) == Success && solve!(off, s) == Success
-                # Powers of two commute with every operation of the reduction and the reduced solve, so on and off
-                # agree exactly in Float64; in Float32 to rounding (the reduced system's own DampedLinearSolve
-                # conditioning, from the scaled reduced diagonal, may then differ only through the scale's 1e-12)
-                T === Float64 ? (@test getx(on) == getx(off)) : (@test getx(on) ≈ getx(off) rtol = 16 * n * eps(Float32) * cond(p.H))
+                # Powers of two commute with every operation of the reduction and the reduced solve, so on and off agree
+                # to rounding: not bit for bit, since the compiled kernels may round differently from one solve to the
+                # other (in Float32 also the reduced system's own DampedLinearSolve conditioning, from the scaled
+                # reduced diagonal, may differ through the scale's 1e-12, hence the wider tolerance)
+                @test getx(on) ≈ getx(off) rtol = (T === Float64 ? n * eps(T) : 16 * n * eps(T) * cond(p.H))
                 ref = reference_solve(p, λ, isnothing(sc) ? ones(n) : sc)
                 @test norm(getx(on) - ref) / norm(ref) <= 16 * n * eps(T) * cond(p.H + λ * (isnothing(sc) ? I : Diagonal(sc)))
             end
