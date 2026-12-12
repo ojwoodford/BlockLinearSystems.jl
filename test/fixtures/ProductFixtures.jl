@@ -21,13 +21,14 @@ product_rtol(::Type{Float64}) = 1e-12
 product_rtol(::Type{Float32}) = 1f-5
 rel_ok(a, b, T) = norm(a - b) <= product_rtol(T) * max(norm(b), floatmin(T))
 
-# The block diagonal `Dm` from a masked call: each selected block exactly the block of `D` (the same kernels, so the
-# same rounding), each other block still `fill` throughout
+# The block diagonal `Dm` from a masked call: each selected block the block of `D` to rounding (the masked and
+# unmasked calls are compiled apart, so a CPU may fuse or vectorize them differently), each other block still `fill`
+# throughout
 function masked_ok(Dm, D, cs, mask, fill=NaN)
     o = 0
     for (d, b) in zip(cs, mask)
         r = o + 1:o + d^2
-        (b ? Dm[r] == D[r] : all(isequal(fill), Dm[r])) || return false
+        (b ? rel_ok(Dm[r], D[r], eltype(Dm)) : all(isequal(fill), Dm[r])) || return false
         o += d^2
     end
     return o == length(Dm)
