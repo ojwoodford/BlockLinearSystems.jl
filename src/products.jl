@@ -431,22 +431,24 @@ end
 
 # The per-run kernel of the block diagonal, on the cols side: own blocks are column blocks (C columns), the other
 # side's are row blocks (R rows); `call.yoff` is the offset of D in `Dk`
-@noinline function run_gram!(::Val{C}, ::Val{R}, p::RunPair, call::ProductCall{Tw}, Dk, data, nz, dstarts) where {C, R, Tw}
+@noinline function run_gram!(::Val{C}, ::Val{R}, p::RunPair, call::ProductCall{Tw}, Dk, data, nz, dstarts, mask) where {C, R, Tw}
     sR, sC = static(R), static(C)
     segs = p.segs
     @inbounds for q in 1:3:length(segs)
         j, k1, k2 = segs[q], segs[q + 1], segs[q + 2]
+        selected(mask, j) || continue
         gram_segment!(kernel_form(Val(GRAM_SMATRIX_MAX), sR, sC), Tw, Dk, call.yoff + dstarts[j], data, nz, k1, k2, sR, sC)
     end
     return nothing
 end
 
 # The run-time item `blocks` (column blocks) of the block diagonal
-function loop_gram!(D, A::SparseBlockLinearSystem, side::ProductSide, blocks::UnitRange{Int}, ::Type{Tw}) where Tw
+function loop_gram!(D, A::SparseBlockLinearSystem, side::ProductSide, blocks::UnitRange{Int}, ::Type{Tw}, mask) where Tw
     ix = A.indices
     ptr, idx, nz = ix.colptr, ix.rowval, ix.nzval
     rb, cb, data = A.rowblocksizes, A.columnblocksizes, A.data
     @inbounds for j in blocks
+        selected(mask, j) || continue
         C, o = cb[j], side.dstarts[j]
         for k in ptr[j]:ptr[j + 1] - 1
             gram_block!(LoopForm(), Tw, D, o, data, nz[k], rb[idx[k]], C)
@@ -455,21 +457,36 @@ function loop_gram!(D, A::SparseBlockLinearSystem, side::ProductSide, blocks::Un
     return nothing
 end
 
-# One chunk of the block diagonal: its blocks of D zeroed, its items' upper triangles added, then each block's upper
-# triangle mirrored into its lower (as reduced_diagonal_blocks! does)
-function gram_chunk!(D, Dk, A::SparseBlockLinearSystem, side::ProductSide, chunk::ProductChunk, call::ProductCall{Tw}) where Tw
+# Whether column block j is one to build: every block (`mask === nothing`), or those with mask[j] true
+@inline selected(::Nothing, j::Int) = true
+@inline selected(mask::AbstractVector{Bool}, j::Int) = @inbounds mask[j]
+
+# One chunk of the block diagonal: its (selected) blocks of D zeroed, their items' upper triangles added, then each
+# block's upper triangle mirrored into its lower (as reduced_diagonal_blocks! does). Blocks not selected are not touched.
+function gram_chunk!(D, Dk, A::SparseBlockLinearSystem, side::ProductSide, chunk::ProductChunk, call::ProductCall{Tw},
+                     mask=nothing) where Tw
     dstarts = side.dstarts
-    @inbounds for i in dstarts[first(chunk.blocks)]:dstarts[last(chunk.blocks) + 1] - 1
-        D[i] = zero(eltype(D))
+    if mask === nothing
+        @inbounds for i in dstarts[first(chunk.blocks)]:dstarts[last(chunk.blocks) + 1] - 1
+            D[i] = zero(eltype(D))
+        end
+    else
+        @inbounds for j in chunk.blocks
+            mask[j] || continue
+            for i in dstarts[j]:dstarts[j + 1] - 1
+                D[i] = zero(eltype(D))
+            end
+        end
     end
     for p in chunk.pairs
-        run_gram!(p.vown, p.vother, p, call, Dk, A.data, A.indices.nzval, dstarts)   # dynamic dispatch, once per pair
+        run_gram!(p.vown, p.vother, p, call, Dk, A.data, A.indices.nzval, dstarts, mask)   # dynamic dispatch, once per pair
     end
     for blocks in chunk.loops
-        loop_gram!(D, A, side, blocks, Tw)
+        loop_gram!(D, A, side, blocks, Tw, mask)
     end
     cb = A.columnblocksizes
     @inbounds for j in chunk.blocks
+        selected(mask, j) || continue
         d, o = cb[j], dstarts[j]
         for col in 1:d, row in col + 1:d
             D[o + (col - 1) * d + row - 1] = D[o + (row - 1) * d + col - 1]
@@ -482,7 +499,20 @@ end
 # over its stored blocks A_kb of A_kbᵀ A_kb), stored column-major one after another in `D`, as
 # factor_diagonal_blocks! and solve_diagonal_blocks! take them. A column block with no stored block gives a zero
 # block. Each contribution is computed in promote_type(T, Float64) and added into D in D's element type.
-function gram_diagonal_blocks!(D::AbstractVector, A::SparseBlockLinearSystem{T}) where T
+gram_diagonal_blocks!(D::AbstractVector, A::SparseBlockLinearSystem) = gram_blocks!(D, A, nothing)
+
+# gram_diagonal_blocks!(D, A, mask) -> D: as above, for the column blocks b with mask[b] true only; the other blocks of
+# D are left as they are. For rebuilding the blocks of the columns whose stored blocks changed (a partial
+# re-linearization) at a cost in proportion to their stored blocks, with the same kernels and threading as the whole
+# block diagonal (the plan's other items are skipped, not computed).
+function gram_diagonal_blocks!(D::AbstractVector, A::SparseBlockLinearSystem, mask::AbstractVector{Bool})
+    length(mask) == length(A.columnblocksizes) ||
+        throw(DimensionMismatch("mask has length $(length(mask)), expected $(length(A.columnblocksizes))"))
+    Base.require_one_based_indexing(mask)
+    return gram_blocks!(D, A, mask)
+end
+
+function gram_blocks!(D::AbstractVector, A::SparseBlockLinearSystem{T}, mask) where T
     cb = A.columnblocksizes
     len = sum(k -> runlength(cb, k) * runblocksize(cb, k)^2, 1:nruns(cb); init=0)
     length(D) == len || throw(DimensionMismatch("D has length $(length(D)), expected $len"))
@@ -492,7 +522,7 @@ function gram_diagonal_blocks!(D::AbstractVector, A::SparseBlockLinearSystem{T})
     call = set_call!(side, promote_type(T, Float64), true, doff, 0)
     chunks = side.chunks
     foreach_index(length(chunks), use_threads(length(chunks), length(A.data), A.min_work)) do c
-        @inbounds gram_chunk!(D, Dk, A, side, chunks[c], call)
+        @inbounds gram_chunk!(D, Dk, A, side, chunks[c], call, mask)
     end
     return D
 end

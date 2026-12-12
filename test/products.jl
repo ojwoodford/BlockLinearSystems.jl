@@ -43,6 +43,11 @@ const ALPHA_BETA = ((2.5, 0), (-1, 1), (0.5, -2), (0, 3))
         @test B == B'
         o += d^2
     end
+    # With a mask: the selected blocks as without, the others left as they were
+    for mask in (rand(rng, Bool, length(cs)), fill(false, length(cs)), fill(true, length(cs)))
+        Dm = gram_diagonal_blocks!(fill(NaN, length(D)), A, mask)
+        @test masked_ok(Dm, D, cs, mask)
+    end
     # Warm products allocate nothing
     @test warm_allocs(alloc_gram, D, A) == 0
     @test warm_allocs(alloc_mul, zeros(m), A, x) == 0
@@ -199,6 +204,13 @@ end
     @test rel_ok(solve_diagonal_blocks!(similar(v), D, cs, v), cholesky(Symmetric(Bd)) \ v, Float64)
     # Errors
     @test_throws DimensionMismatch("D has length 3, expected $(sum(abs2, cs))") gram_diagonal_blocks!(zeros(3), A)
+    @test_throws DimensionMismatch("D has length 3, expected $(sum(abs2, cs))") gram_diagonal_blocks!(zeros(3), A, trues(length(cs)))
+    @test_throws DimensionMismatch("mask has length 1, expected $(length(cs))") gram_diagonal_blocks!(zeros(sum(abs2, cs)), A, [true])
+    # A masked call allocates nothing, and the selected blocks are overwritten, not added to
+    mask = isodd.(eachindex(cs))
+    Dm = fill(7.0, sum(abs2, cs))
+    @test masked_ok(gram_diagonal_blocks!(Dm, A, mask), gram_diagonal_blocks!(zeros(length(Dm)), A), cs, mask, 7.0)
+    @test warm_allocs(alloc_gram_mask, Dm, A, mask) == 0
 end
 
 @testset "Products: the plan is built once and shared by copies" begin
