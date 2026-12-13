@@ -388,7 +388,13 @@ end
         reduced_normal_dense!(S, g, ws)
         S[diagind(S)] .+= T(0.2) .* sc[1:12]
         @test ok_ref && relerr(triu(S), triu(S_ref)) <= qr_rtol(T) && relerr(g, g_ref) <= qr_rtol(T)
-        @test !reduce_qr!(QRReductionWorkspace(p.J), p.J, sc[13:end], 0)     # and it fails undamped
+        # Undamped, it is rank deficient: both eliminations take its pseudo-inverse (improvements.md item 42)
+        ws0 = QRReductionWorkspace(p.J)
+        @test reduce_qr!(ws0, p.J, sc[13:end], 0)
+        @test ws0.pinv == [false, false, true]
+        S_ref, g_ref, _, ok_ref, _ = schur_reduced(Hs, b, sc, 0.0)
+        reduced_normal_dense!(S, g, ws0)
+        @test ok_ref && relerr(triu(S), triu(S_ref)) <= qr_rtol(T) && relerr(g, g_ref) <= qr_rtol(T)
     end
 end
 
@@ -406,12 +412,12 @@ end
     S, g = zeros(24, 24), zeros(24)
     rng = Random.Xoshiro(5)
     begin
-        # Every block fails (undamped: zero on the QR side, indefinite on the Schur side, where a zero block is positive
-        # semi-definite and inverted by the fallback of improvements.md item 42), then only blocks 57, 150, 230 and 390 do
+        # Every block fails (not finite on the QR side, indefinite on the Schur side: a zero block is reduced by the
+        # pseudo-inverse on both, improvements.md item 42), then only blocks 57, 150, 230 and 390 do
         for failing in (1:ne, [57, 150, 230, 390])
             for e in 1:ne
                 ok = !(e in failing)
-                eliminated_block(J, e) .= ok ? randn(rng, 5, 3) : zeros(5, 3)
+                eliminated_block(J, e) .= ok ? randn(rng, 5, 3) : fill(NaN, 5, 3)
                 E_data[st.eoffsets[e] .+ (0:8)] .= ok ? vec(Matrix(1.0I(3))) : vec(Matrix(-1.0I(3)))
             end
             qr_found, schur_found = Set{Int}(), Set{Int}()

@@ -164,12 +164,41 @@ end
     alloc(ws, E, C, r, cols)
     @test alloc(ws, randn(rng, T, 150, 2), C, r, cols) == 0
     @test (@allocated reduced_factor!(R, q, ws)) == 0
-    # Refused: rank deficient, fewer rows than dimensions, not finite; nothing is added
+    # Rank deficient (a zero column, then repeated ones), and fewer rows than dimensions: reduced by the pseudo-inverse (improvements.md
+    # item 42), the directions of squared singular value at most singular_tol(T) times the largest dropped. (A block whose
+    # least singular value is merely small, above the strict QR's test of M eps relative, is reduced by that QR, as
+    # before: rows of a well-conditioned table are exact enough to keep it.)
+    rtol = sqrt(BlockLinearSystems.singular_tol(T))
+    for (M, d, rank) in ((4, 2, 1), (4, 5, 4), (6, 3, 0), (10, 6, 3), (8, 8, 7), (2, 5, 2), (3, 1, 0), (9, 7, 2))
+        zero!(ws)
+        base = randn(rng, T, M, max(rank, 1))
+        E = rank == 0 ? zeros(T, M, d) : base[:, mod1.(1:d, rank)]
+        d >= 2 && (E[:, 2] .= 0)   # so that the strict QR stops there, whatever the rounding on the repeated columns
+        C, r = randn(rng, T, M, nr), randn(rng, M)
+        E64, C64 = Float64.(E), Float64.(C)
+        P = I - E64 * pinv(E64; rtol)
+        S, g, rss = C64' * P * C64, C64' * P * r, r' * P * r
+        @test reduce_block_qr!(ws, E, C, r, cols)
+        reduced_factor!(R, q, ws)
+        R64 = Float64.(R)
+        @test norm(R64' * R64 - S) <= tol * norm(C64)^2
+        @test norm(R64' * q - g) <= tol * norm(C64) * norm(r)
+        @test abs(norm(q)^2 - rss) <= tol * norm(r)^2
+    end
+    # No rows at all: nothing to add
+    zero!(ws)
+    @test reduce_block_qr!(ws, zeros(T, 0, 2), zeros(T, 0, nr), zeros(0), cols)
+    @test all(iszero, reduced_factor!(R, q, ws))
+    # No allocation once the scratch has grown to the block's size
+    E = randn(rng, T, 12, 9)
+    E[:, 9] .= E[:, 1]
+    alloc(ws, copy(E), randn(rng, T, 12, nr), randn(rng, 12), cols)
+    @test alloc(ws, copy(E), randn(rng, T, 12, nr), randn(rng, 12), cols) == 0
+    # Refused: not finite; nothing is added
     before = copy(reduced_factor!(R, q, ws))
     C, r = randn(rng, T, 4, nr), randn(rng, 4)
-    @test !reduce_block_qr!(ws, ones(T, 4, 2), copy(C), copy(r), cols)
-    @test !reduce_block_qr!(ws, randn(rng, T, 4, 5), copy(C), copy(r), cols)
     @test !reduce_block_qr!(ws, fill(T(Inf), 4, 1), copy(C), copy(r), cols)
+    @test !reduce_block_qr!(ws, T[1 0; 0 NaN; 0 0; 0 0], copy(C), copy(r), cols)
     @test reduced_factor!(R, q, ws) == before
     @test_throws DimensionMismatch reduce_block_qr!(ws, zeros(T, 4, 1), zeros(T, 3, nr), zeros(4), cols)
     @test_throws BoundsError reduce_block_qr!(ws, randn(rng, T, 4, 1), zeros(T, 4, 1), zeros(4), [nr + 1])

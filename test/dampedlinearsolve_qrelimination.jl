@@ -194,12 +194,15 @@ lp1_bytes(ls, lambda, scaling) = (lp1_solve!(ls, lambda, scaling); @allocated lp
             for (lambda, scaling) in ((0.0, nothing), (0.3, nothing), (0.3, sc))
                 a = tp3_solve!(ls, s, lambda, scaling)
                 if under && lambda == 0
-                    # an under-determined block without damping is singular. The QR elimination refuses it; the Schur
-                    # system inverts the block's positive semi-definite Hessian by its pseudo-inverse (improvements.md
-                    # item 42), and its step solves the normal equations
-                    @test a == NotPositiveDefinite
+                    # an under-determined block without damping is singular: both eliminations take its pseudo-inverse
+                    # (improvements.md item 42), the QR one by its rank-deficient fallback, and give the same step,
+                    # which solves the normal equations
+                    @test a == Success
                     @test tp3_solve!(lsS, :cholesky, lambda, scaling) == Success
-                    @test norm(Jd' * (Jd * getx(lsS) - rd)) <= 1e-8 * norm(Jd' * rd)
+                    @test norm(Jd' * (Jd * getx(ls) - rd)) <= (s === :lsmr ? 1e-6 : 1e-8) * norm(Jd' * rd)
+                    # (LSMR's is the least-norm step in its conditioned variables: along the block's null direction
+                    # it differs, as it may)
+                    s === :lsmr || @test getx(ls) ≈ getx(lsS) rtol = 1e-10
                     continue
                 end
                 @test a == Success

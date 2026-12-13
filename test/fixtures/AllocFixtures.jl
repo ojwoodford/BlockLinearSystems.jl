@@ -47,7 +47,8 @@ with_min_work(jst::SchurJacobianStructure, m) =
 with_min_work(J::SchurBlockJacobian{T, RT}, m) where {T, RT} = SchurBlockJacobian{T, RT}(copy(J.data), copy(J.r), with_min_work(J.structure, m))
 # ... and a QR workspace on the other structure, sharing the factored tables (so it need not be reduced again)
 with_min_work(ws::BlockLinearSystems.QRReductionWorkspace{T}, m) where T =
-    BlockLinearSystems.QRReductionWorkspace{T}(with_min_work(ws.structure, m), ws.factored, ws.fres, ws.scratch, ws.failed_block)
+    BlockLinearSystems.QRReductionWorkspace{T}(with_min_work(ws.structure, m), ws.factored, ws.fres, ws.scratch, ws.failed_block,
+                                            ws.pinv, ws.pscratch, ws.pscratch64)
 
 # ... and a block-sparse system on a copy of the data, with its own product plan
 with_min_work(A::SparseBlockLinearSystem{T}, m) where T =

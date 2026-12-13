@@ -1,5 +1,5 @@
 using Random, LinearAlgebra, SparseArrays, StaticArrays, Static, Test, BlockLinearSystems
-using BlockLinearSystems: trial_workspace, QRReductionWorkspace, reduce_qr!, schur_jacobian_bytes   # internal: the kernels, withdrawn from the exports by EL6
+using BlockLinearSystems: trial_workspace, QRReductionWorkspace, reduce_qr!, schur_jacobian_bytes, reduced_nrows, reduced_jacobian!, backsubstitute!   # internal: the kernels, withdrawn from the exports by EL6
 using BlockLinearSystems: coupling_entry, eliminated_block, coupling_block   # internal: withdrawn from the exports by EL4
 using Polyester   # BlockLinearSystems' kernels thread only with Polyester loaded
 include("fixtures/load.jl")
@@ -57,9 +57,40 @@ end
     end
 end
 
-@testset "Under-determined, rank-deficient and non-finite blocks fail undamped, naming the block (E4)" begin
+# The reduced system and back-substitution of the pseudo-inverse elimination (improvements.md item 42), from the dense
+# tables in Float64: per eliminated block, its damped rows [E; √(λ s_e)] and P the projection onto their range, less the
+# directions of squared singular value at most singular_tol(T) times the largest
+function pinv_reference(J::SchurBlockJacobian{T}, sc_e, lambda, x_r) where T
+    jst = J.structure
+    st = jst.schur
+    nr = st.nr
+    Jd, rd = Float64.(qr_dense(J)), Float64.(qr_dense_r(J))
+    S, g, x_e = zeros(nr, nr), zeros(nr), zeros(size(Jd, 2) - nr)
+    row = 0
+    for t in 1:jst.ntables
+        m = t <= st.neblocks ? jst.e_rows[t] : jst.free_rows[t - st.neblocks]
+        rows = row+1:row+m
+        row += m
+        Ct, rt = Jd[rows, 1:nr], rd[rows]
+        if t <= st.neblocks
+            ecols = st.boffsets_e[t] .+ (0:Int(st.e_dims[t])-1)
+            de = length(ecols)
+            E = [Jd[rows, nr .+ ecols]; Diagonal(sqrt.(lambda .* Float64.(sc_e[ecols])))]
+            Ct, rt = [Ct; zeros(de, nr)], [rt; zeros(de)]
+            Ep = pinv(E; rtol = sqrt(BlockLinearSystems.singular_tol(T)))
+            x_e[ecols] = Ep * (rt - Ct * x_r)
+            Ct, rt = Ct - E * (Ep * Ct), rt - E * (Ep * rt)
+        end
+        S += Ct' * Ct
+        g += Ct' * rt
+    end
+    return S, g, x_e
+end
+
+@testset "Rank-deficient blocks: the pseudo-inverse; non-finite ones fail, naming the block (E4, item 42)" begin
     for T in (Float64, Float32), de in (1, 2, 6, 12)
         rng = Random.Xoshiro(de)
+        tol = T === Float64 ? 1e-10 : 2e-4
         r_dims, e_dims, couplings = [6, 6], [de, de, de], [[1, 2], [1], [2]]
         cases = (
             ("under-determined", [2de + 2, de + 2, max(de - 1, 1)], (J, e) -> nothing, de > 1),
@@ -70,25 +101,52 @@ end
             applicable || continue
             p = QRTestProblem(name, rng, T, r_dims, e_dims, couplings, e_rows)
             J = p.J
+            jst = J.structure
             spoil!(J, 3)
             n = size(p.Jf, 2)
-            sc_e = ones(T, n - 12)
             ws = QRReductionWorkspace(J)
-            @test !reduce_qr!(ws, J, sc_e, 0)
-            @test ws.failed_block[] == 3
-            @test reduce_qr!(ws, J, sc_e, 0.1)
-            @test ws.failed_block[] == 0
-            # Lowest failing block wins when several fail
-            spoil!(J, 2)
-            name == "under-determined" || (@test !reduce_qr!(ws, J, sc_e, 0); @test ws.failed_block[] == 2)
+            Jt, rt = zeros(T, reduced_nrows(jst), 12), zeros(reduced_nrows(jst))
+            x_r, x_e = randn(rng, 12), zeros(n - 12)
+            # Undamped, and damped with a zero scaling on some of block 3's entries
+            sc0 = ones(T, n - 12)
+            sc0[2de .+ (1:2:de)] .= 0
+            for (sc_e, lambda) in ((ones(T, n - 12), 0.0), (sc0, 0.1))
+                @test reduce_qr!(ws, J, sc_e, lambda)
+                @test ws.failed_block[] == 0
+                # (damped, only the zero block stays rank deficient: the other two have damping on enough columns)
+                @test ws.pinv == [false, false, lambda == 0 || name == "zero block"]
+                reduced_jacobian!(Jt, rt, ws)
+                S, g, xref = pinv_reference(J, sc_e, lambda, x_r)
+                @test norm(Float64.(Jt)' * Jt - S) <= tol * norm(S)
+                @test norm(Float64.(Jt)' * rt - g) <= tol * norm(Jt) * norm(rt)
+                backsubstitute!(x_e, x_r, ws)
+                @test norm(x_e - xref) <= tol * norm(xref)
+                # The factored tables are still an orthogonal transform of the original: the gradient is unchanged
+                @test BlockLinearSystems.jtr!(zeros(n), ws) ≈ BlockLinearSystems.jtr!(zeros(n), J) rtol = tol
+            end
+            # A damping too small to tell from rounding, on a rank-deficient block: its reduced rows would not fit
+            if name == "duplicated column"
+                @test !reduce_qr!(ws, J, ones(T, n - 12), 1e-40)
+                @test ws.failed_block[] == 3
+            end
+            # No allocation, the fallback included
+            @test (@allocated reduce_qr!(ws, J, sc0, 0.1)) == 0
+            @test (@allocated backsubstitute!(x_e, x_r, ws)) == 0
         end
-        # A NaN or Inf anywhere in one table fails that block, damped or not
+        # A NaN or Inf anywhere in one table fails that block, damped or not; the lowest failing block wins
         for bad in (T(NaN), T(Inf))
             p = QRTestProblem("non-finite", rng, T, r_dims, e_dims, couplings, [2de + 2, de + 2, de + 3])
-            coupling_block(p.J, coupling_entry(p.J.structure, 2, 1))[1, 1] = bad
+            coupling_block(p.J, coupling_entry(p.J.structure, 3, 2))[1, 1] = bad
             ws = QRReductionWorkspace(p.J)
             @test !reduce_qr!(ws, p.J, ones(T, 3de), 0.5)
+            @test ws.failed_block[] == 3
+            eliminated_block(p.J, 2)[1, 1] = bad
+            @test !reduce_qr!(ws, p.J, ones(T, 3de), 0)
             @test ws.failed_block[] == 2
+            # and a finite one whose square overflows
+            eliminated_block(p.J, 1)[1, 1] = floatmax(T)
+            @test !reduce_qr!(ws, p.J, ones(T, 3de), 0)
+            @test ws.failed_block[] == 1
         end
     end
 end
@@ -155,13 +213,13 @@ end
     p = qr_problems(Float64)[2]
     ws = QRReductionWorkspace(p.J)
     tw = trial_workspace(ws)
-    @test tw.structure === ws.structure && tw.scratch === ws.scratch
-    @test tw.factored !== ws.factored && tw.fres !== ws.fres && tw.failed_block !== ws.failed_block
+    @test tw.structure === ws.structure && tw.scratch === ws.scratch && tw.pscratch === ws.pscratch && tw.pscratch64 === ws.pscratch64
+    @test tw.factored !== ws.factored && tw.fres !== ws.fres && tw.failed_block !== ws.failed_block && tw.pinv !== ws.pinv
     n_e = size(p.Jf, 2) - p.J.structure.schur.nr
     @test reduce_qr!(ws, p.J, ones(n_e), 0.1)
     before, beforer = copy(ws.factored), copy(ws.fres)
     J2 = copy_structure(p.J)
-    eliminated_block(J2, 1) .= 0                      # fails at block 1
+    eliminated_block(J2, 1)[1, 1] = NaN               # fails at block 1
     @test !reduce_qr!(tw, J2, ones(n_e), 0.0)
     @test tw.failed_block[] == 1 && ws.failed_block[] == 0 && ws.factored == before && ws.fres == beforer
 end
@@ -170,10 +228,12 @@ end
     for T in (Float64, Float32), p in qr_problems(T)
         jst = p.J.structure
         ws = QRReductionWorkspace(p.J)
-        @test schur_jacobian_bytes(jst, T) == sizeof(p.J.data) + sizeof(p.J.r) + sizeof(ws.factored) + sizeof(ws.fres) + sum(sizeof, ws.scratch)
+        @test schur_jacobian_bytes(jst, T) == sizeof(p.J.data) + sizeof(p.J.r) + sizeof(ws.factored) + sizeof(ws.fres) + sum(sizeof, ws.scratch) +
+                                                sum(sizeof, ws.pscratch) + sum(sizeof, ws.pscratch64) + sizeof(ws.pinv)
         @test schur_jacobian_bytes(jst, T; workspace=false) == sizeof(p.J.data) + sizeof(p.J.r)
     end
     # The estimate needs only the structure, and grows with couplings times rows
     big = SchurJacobianStructure(fill(6, 10), fill(3, 1000), [collect(1:10) for _ in 1:1000], fill(40, 1000))
-    @test schur_jacobian_bytes(big) == 2 * 8 * 1000 * (40 + 3) * (60 + 3 + 1)
+    @test schur_jacobian_bytes(big) == 2 * 8 * 1000 * (40 + 3) * (60 + 3 + 1) +
+                                       BlockLinearSystems.qr_nscratch(big) * (3 * 7 + 3) * 8 + 1000   # the fallback's scratch and flags
 end

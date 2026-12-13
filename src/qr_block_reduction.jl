@@ -14,6 +14,8 @@ mutable struct ReduceBlockQRWorkspace{T}
     rows::Int
     V::Matrix{T}         # LAPACK's: the block reflectors' triangular factors (nb × nr) and the work array
     work::Vector{T}
+    F::Matrix{T}         # the scratch of a rank-deficient block (`reduce_rank_deficient!`): d × (2d + 1), grown on demand
+    Fr::Vector{Float64}  # and its residuals, d
 end
 
 const TPQRT_BLOCK = 16       # the block size of `tpqrt`: 16 was faster than 32 at nr = 120 and 300 (M1 Pro, 2026-12-12)
@@ -44,7 +46,7 @@ function reduce_block_qr_workspace(::Type{T}, nr::Integer) where T
     nr >= 1 || throw(ArgumentError("nr is $nr; the reduced system needs at least one retained entry"))
     K = max(Int(nr), REDUCE_QR_MINROWS)
     nb = min(Int(nr), TPQRT_BLOCK)
-    return ReduceBlockQRWorkspace{T}(zeros(T, nr, nr), zeros(nr), 0.0, zeros(T, K, nr), zeros(K), 0, zeros(T, nb, nr), zeros(T, nb * nr))
+    return ReduceBlockQRWorkspace{T}(zeros(T, nr, nr), zeros(nr), 0.0, zeros(T, K, nr), zeros(K), 0, zeros(T, nb, nr), zeros(T, nb * nr), zeros(T, 0, 0), zeros(0))
 end
 
 function zero!(ws::ReduceBlockQRWorkspace{T}) where T
@@ -66,8 +68,11 @@ of `E` is applied to `C` and `r`; the last `M - d` rows are then rows of the red
 Schur complement), which are folded into the triangular factor of those of every block so far: `J̃` is not kept, and `J̃ᵀJ̃`
 is not formed. [`reduced_factor!`](@ref) reads the result. Rows that touch no eliminated block are added with `d = 0`.
 
-Returns `false`, and adds nothing, if the block is numerically rank deficient (`M < d` included) or not finite. It
-allocates nothing. The folding calls LAPACK, on the calling thread's behalf: for use on several threads at once, each
+A block that is numerically rank deficient (`M < d` included) is reduced by its pseudo-inverse, as `reduce_block!` reduces
+a singular positive semi-definite block: the directions of `E` whose squared singular value is at most `singular_tol(T)`
+times the largest are dropped, so the reduced rows are those of `(I - P)C`, `P` the projection onto the range of `E`
+less them. Returns `false`, and adds nothing, if the block is not finite. It allocates nothing, but for the first
+rank-deficient block of each new largest size, when the workspace's scratch grows. The folding calls LAPACK, on the calling thread's behalf: for use on several threads at once, each
 with a workspace of its own, BLAS is best set to one thread.
 """
 function reduce_block_qr!(ws::ReduceBlockQRWorkspace{T}, E::AbstractMatrix{T}, C::AbstractMatrix{T}, r::AbstractVector{Float64},
@@ -77,14 +82,19 @@ function reduce_block_qr!(ws::ReduceBlockQRWorkspace{T}, E::AbstractMatrix{T}, C
     (size(C) == (M, m) && length(r) == M) ||
         throw(DimensionMismatch("E is $(size(E)), C $(size(C)), r $(length(r)) and cols $m: expected M × d, M × m, M and m"))
     all(c -> 1 <= c <= size(ws.R, 1), cols) || throw(BoundsError(ws.q, cols))
-    triangularize_block!(E, C, r) || return false
+    k = triangularize_block!(E, C, r)
+    rk = d
+    if k != 0
+        rk = reduce_rank_deficient!(ws, E, C, r, k)
+        rk < 0 && return false
+    end
     if m == 0
-        @inbounds for i in d + 1:M
+        @inbounds for i in rk + 1:M
             ws.rss += abs2(r[i])
         end
         return true
     end
-    i0 = d
+    i0 = rk
     @inbounds while i0 < M
         n = min(size(ws.B, 1) - ws.rows, M - i0)
         for j in 1:m
@@ -103,11 +113,13 @@ function reduce_block_qr!(ws::ReduceBlockQRWorkspace{T}, E::AbstractMatrix{T}, C
     return true
 end
 
-# Householder QR of E, applied to C and, in Float64, to r; E is destroyed. False for a column that is not finite or that
-# depends numerically on those before it (the test of `qr_table!`).
+# Householder QR of E, applied to C and, in Float64, to r; E is left as R above its diagonal (on it too) and the
+# reflectors below. Returns 0, or the first column that is not
+# finite or that depends numerically on those before it (the test of `qr_table!`), 1 if M < d: columns before it are
+# reduced, it and those after it are not.
 function triangularize_block!(E::AbstractMatrix{T}, C::AbstractMatrix{T}, r::AbstractVector{Float64}) where T
     M, d = size(E)
-    M >= d || return false
+    M >= d || return 1
     tol = M * eps(T)
     @inbounds for k in 1:d
         s_top = zero(T)
@@ -121,12 +133,13 @@ function triangularize_block!(E::AbstractMatrix{T}, C::AbstractMatrix{T}, r::Abs
         nrm = sqrt(s_sub)
         a = E[k, k]
         beta = a >= zero(T) ? -nrm : nrm
-        (isfinite(beta) && abs(beta) > tol * sqrt(s_top + s_sub)) || return false
+        (isfinite(beta) && abs(beta) > tol * sqrt(s_top + s_sub)) || return k
         scale = inv(a - beta)
         @simd ivdep for i in k + 1:M
             E[i, k] *= scale
         end  # COV_EXCL_LINE (the end of a @simd loop is never counted)
         tau = (beta - a) / beta
+        E[k, k] = beta   # R's diagonal, for `reduce_rank_deficient!`
         for j in k + 1:d
             reflect!(E, j, E, k, tau, M)
         end
@@ -143,7 +156,121 @@ function triangularize_block!(E::AbstractMatrix{T}, C::AbstractMatrix{T}, r::Abs
             r[i] -= s * E[i, k]
         end
     end
-    return true
+    return 0
+end
+
+# The rank-deficient block, which `triangularize_block!` stopped at column k0 (improvements.md item 42). The Householder
+# QR goes on from k0 with no test, to p = min(M, d) columns, leaving the block's rows as [R; 0] with R p × d. The top p
+# rows are then rotated by the eigenvectors U of R Rᵀ (whose eigenvalues are the squared singular values of E, those of
+# the Gauss-Newton block EᵀE): the rotated rows UᵀR are orthogonal, their norms the singular values. Those kept by the
+# rule of `psd_inverse!` (σ² > singular_tol(T) max σ²) go first; the others, with rows p + 1:M, are the reduced rows, their
+# part in E dropped. Returns their first row less one (the number kept), or -1 if the block is not finite. Called only
+# once the strict QR has failed, and apart from it, so that the code of the strict QR, and its results, are unchanged.
+@noinline function reduce_rank_deficient!(ws::ReduceBlockQRWorkspace{T}, E::AbstractMatrix{T}, C::AbstractMatrix{T},
+        r::AbstractVector{Float64}, k0::Int) where T
+    M, d = size(E)
+    p = min(M, d)
+    @inbounds for k in k0:p
+        s_sub = zero(T)
+        for i in k:M
+            s_sub += abs2(E[i, k])
+        end
+        nrm = sqrt(s_sub)
+        isfinite(nrm) || return -1
+        a = E[k, k]
+        beta = a >= zero(T) ? -nrm : nrm
+        if iszero(beta)   # a zero column: no reflector, and the column is zero already
+            continue
+        end
+        scale = inv(a - beta)
+        for i in k + 1:M
+            E[i, k] *= scale
+        end
+        tau = (beta - a) / beta
+        E[k, k] = beta
+        for j in k + 1:d
+            reflect!(E, j, E, k, tau, M)
+        end
+        for j in axes(C, 2)
+            reflect!(C, j, E, k, tau, M)
+        end
+        s = r[k]
+        for i in k + 1:M
+            s += E[i, k] * r[i]
+        end
+        s *= tau
+        r[k] -= s
+        for i in k + 1:M
+            r[i] -= s * E[i, k]
+        end
+    end
+    p == 0 && return 0
+    if size(ws.F, 1) < p
+        ws.F = zeros(T, p, 2p + 1)
+        ws.Fr = zeros(p)
+    end
+    F = ws.F
+    G = view(F, 1:p, 1:p)
+    U = view(F, 1:p, p + 1:2p)
+    t = view(F, 1:p, 2p + 1)
+    # G = R Rᵀ, R the upper trapezoid of E's top p rows (the reflectors below its diagonal are not part of it)
+    @inbounds for l in 1:p, i in 1:l
+        s = zero(T)
+        for j in l:d
+            s += E[i, j] * E[l, j]
+        end
+        G[i, l] = s
+        G[l, i] = s
+    end
+    jacobi_eigen!(G, U, p)
+    smax = zero(T)
+    @inbounds for i in 1:p
+        isfinite(G[i, i]) || return -1   # COV_EXCL_LINE (only if a finite R's squares overflow)
+        smax = max(smax, G[i, i])
+    end
+    lo = singular_tol(T) * smax
+    # Rotate the top p rows of C and r by Uᵀ, kept rows first; E is not needed again
+    rk = 0
+    @inbounds for i in 1:p
+        rk += G[i, i] > lo
+    end
+    @inbounds for j in axes(C, 2)
+        for i in 1:p
+            s = zero(T)
+            for l in 1:p
+                s += U[l, i] * C[l, j]
+            end
+            t[i] = s
+        end
+        place_rotated!(view(C, :, j), t, G, lo, p)
+    end
+    tr = ws.Fr
+    @inbounds for i in 1:p
+        s = 0.0
+        for l in 1:p
+            s += U[l, i] * r[l]
+        end
+        tr[i] = s
+    end
+    place_rotated!(r, tr, G, lo, p)
+    return rk
+end
+# The rotated rows t[1:p] written back to y[1:p], those kept (eigenvalue G[i, i] > lo) first, each group in order
+@inline function place_rotated!(y::AbstractVector, t::AbstractVector, G::AbstractMatrix, lo, p::Int)
+    n = 0
+    @inbounds for i in 1:p
+        if G[i, i] > lo
+            n += 1
+            y[n] = t[i]
+        end
+    end
+    @inbounds for i in 1:p
+        if !(G[i, i] > lo)
+            n += 1
+            y[n] = t[i]
+        end
+    end
+    return nothing
 end
 # Column j of Y less its part along the reflector v = [1; V[k+1:M, k]]
 @inline function reflect!(Y, j::Int, V, k::Int, tau, M::Int)
