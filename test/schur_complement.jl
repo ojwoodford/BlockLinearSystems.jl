@@ -1,4 +1,4 @@
-using Test, BlockLinearSystems, LinearAlgebra, Random
+using Test, BlockLinearSystems, LinearAlgebra, Random, SparseArrays
 
 # schur_complement! (BlockLinearSystems 0.3.4, for NLLSModel's reduction = :project): the undamped Schur complement of the
 # eliminated blocks of a SchurBlockHessian, against the dense formula
@@ -121,6 +121,77 @@ end
         @test norm(g - gref) <= tol * norm(C) * norm(Float64.(E) \ be)
         @test (@allocated reduce_block!(S, g, E, C, be, cols, ws)) == 0
     end
+end
+
+# reduce_block! into a sparse reduced system (improvements.md item 41): the same values as into a dense one, in the
+# stored entries of a pattern that holds the upper triangle of every reduced block (and others, which are not written)
+@testset "reduce_block!: sparse target, $T" for T in (Float64, Float32)
+    rng = MersenneTwister(9)
+    nr = 12
+    blocks = [(d, cols) for d in (1, 3, 8, 9) for cols in ([1, 2, 3, 7, 8, 12], [2, 4, 9], [3, 4, 7], Int[])]
+    # The pattern: every pair of the blocks' entries, both triangles, plus the diagonal and an entry no block touches
+    P = falses(nr, nr)
+    for (_, cols) in blocks
+        P[cols, cols] .= true
+    end
+    P[diagind(P)] .= true
+    P[5, 11] = true
+    I_, J_ = Tuple.(findall(P)) |> x -> (first.(x), last.(x))
+    Ss = sparse(I_, J_, zeros(T, length(I_)), nr, nr)
+    Sd, gd, gs = zeros(T, nr, nr), zeros(nr), zeros(nr)
+    for (d, cols) in blocks
+        J = randn(rng, T, d + 4, d)
+        E, C, be = J' * J, randn(rng, T, d, length(cols)), randn(rng, d)
+        ws = reduce_block_workspace(T, d, nr)
+        @test reduce_block!(Sd, gd, E, C, be, cols, ws)
+        @test reduce_block!(Ss, gs, E, C, be, cols, ws)
+        S1, g1 = copy(Ss), zeros(nr)
+        @test (@allocated reduce_block!(S1, g1, E, C, be, cols, ws)) == 0
+    end
+    # The same arithmetic, so the same values, in the upper triangle only
+    @test Matrix(Ss) == triu(Sd)
+    @test gs == gd
+    # One pattern, values of its own
+    S2 = SparseMatrixCSC(nr, nr, Ss.colptr, Ss.rowval, zeros(T, nnz(Ss)))
+    J = randn(rng, T, 7, 3)
+    ws = reduce_block_workspace(T, 3, nr)
+    @test reduce_block!(S2, zeros(nr), J' * J, randn(rng, T, 3, 3), randn(rng, 3), [2, 4, 9], ws)
+    @test Matrix(Ss) == triu(Sd)
+    @test count(!iszero, nonzeros(S2)) == 6
+    # An indefinite block: false, nothing written
+    S0, g0 = copy(Ss), copy(gs)
+    @test !reduce_block!(Ss, gs, -(J' * J), randn(rng, T, 3, 2), randn(rng, 3), [2, 4], ws)
+    @test Ss == S0 && gs == g0
+    # An entry missing from the pattern
+    @test_throws ArgumentError reduce_block!(Ss, gs, J' * J, randn(rng, T, 3, 2), randn(rng, 3), [10, 11], ws)
+    @test_throws ArgumentError reduce_block!(Ss, gs, J' * J, randn(rng, T, 3, 3), randn(rng, 3), [5, 6, 11], ws)
+end
+
+# reduce_block! into the pattern build_schur_pattern lays out for a structure, against schur_complement!
+@testset "reduce_block!: sparse target on the Schur pattern" begin
+    rng = MersenneTwister(10)
+    sizes = [2, 3, 3, 3, 2]
+    eliminated = [false, false, true, true, true]
+    rows = [[1, 3], [2, 3], [1, 2, 4], [2, 5], [1, 5]]
+    st = SchurStructure(sizes, rows; eliminated)
+    nr = sum(sizes[.!eliminated])
+    S = copy(build_schur_pattern(st).S_sparse)
+    Sd, g, gd = zeros(nr, nr), zeros(nr), zeros(nr)
+    bs = blocksizes(st)
+    off = cumsum([0; bs])
+    ws = reduce_block_workspace(Float64, 3, nr)
+    for e in nretained(st) + 1:nblocks(st)
+        # The retained blocks that share a row block with eliminated block e, in layout numbers
+        lay = invperm(blockorder(st))
+        coupled = sort([lay[i] for r in rows if blockorder(st)[e] in r for i in r if !eliminated[i]])
+        cols = reduce(vcat, [collect(off[r] + 1:off[r + 1]) for r in coupled])
+        J = randn(rng, 5, bs[e])
+        E, C, be = J' * J, randn(rng, bs[e], length(cols)), randn(rng, bs[e])
+        @test reduce_block!(S, g, E, C, be, cols, ws)
+        @test reduce_block!(Sd, gd, E, C, be, cols, ws)
+    end
+    @test Matrix(S) == triu(Sd)
+    @test g == gd
 end
 
 # reduce_block_qr! (the Jacobian form): blocks of rows reduced one at a time into a running triangular factor, against the
