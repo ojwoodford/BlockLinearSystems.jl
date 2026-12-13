@@ -693,6 +693,7 @@ reduce_block_workspace(::Type{T}, dmax::Integer, mmax::Integer) where T =
 
 """
     reduce_block!(S::Matrix{T}, g_S, E, C, b_e, cols, workspace) -> Bool
+    reduce_block!(S::SparseMatrixCSC{T}, g_S, E, C, b_e, cols, workspace) -> Bool
 
 Reduce one eliminated block into a dense reduced system, undamped: `S[cols, cols] -= Cᵀ E⁻¹ C` (the upper triangle of
 `S`: `cols` must be increasing) and `g_S[cols] -= Cᵀ E⁻¹ b_e`. `E` is the block's `d × d` Hessian (its upper triangle is
@@ -702,9 +703,15 @@ as it is assembled and keeps none (NLLSModel's `reduction = :project` with immed
 writes nothing, if `E` is indefinite or not finite; a singular, positive semi-definite `E` is treated as by
 [`schur_complement!`](@ref). With a large enough workspace
 ([`reduce_block_workspace`](@ref)) it allocates nothing. It is fastest when `cols` is made of runs of consecutive entries.
+
+A sparse `S` is reduced into its stored values: the upper-triangle entries `S[cols, cols]` must be in its pattern, which
+may hold any other entries (the lower triangle of a diagonal block, say: they are not written). The pattern of
+[`build_schur_pattern`](@ref) holds them for every eliminated block of its structure. Several reductions can share one
+pattern, each with values of its own (`SparseMatrixCSC(m, n, colptr, rowval, nzval)` shares the pattern), for example
+one per thread, summed at the end. An entry missing from the pattern is an `ArgumentError`, and `S` is then undefined.
 """
-function reduce_block!(S::Matrix{T}, g_S::AbstractVector, E::AbstractMatrix, C::AbstractMatrix, b_e::AbstractVector,
-        cols::AbstractVector{<:Integer}, ws::ReduceBlockWorkspace{T}) where T
+function reduce_block!(S::Union{Matrix{T}, SparseMatrixCSC{T}}, g_S::AbstractVector, E::AbstractMatrix, C::AbstractMatrix,
+        b_e::AbstractVector, cols::AbstractVector{<:Integer}, ws::ReduceBlockWorkspace{T}) where T
     d = size(E, 1)
     m = length(cols)
     (size(E, 2) == d && size(C) == (d, m) && length(b_e) == d) ||
@@ -809,12 +816,31 @@ end
     end
     return nothing
 end
+# The same into stored values: nz[s0 + i] -= Σₖ Ct[i, k] w[k] for i in lo:hi
+@inline function subtract_run!(nz::Vector{T}, s0::Int, Ct::Matrix{T}, W::Matrix{T}, jw::Int, lo::Int, hi::Int, ::StaticInt{D}) where {T, D}
+    w = SVector{D, T}(ntuple(k -> @inbounds(W[k, jw]), Val(D)))
+    @inbounds @simd ivdep for i in lo:hi
+        nz[s0 + i] -= sum(ntuple(k -> @inbounds(Ct[i, k] * w[k]), Val(D)))
+    end  # COV_EXCL_LINE (the end of a @simd loop is never counted)
+    return nothing
+end
+@inline function subtract_run!(nz::Vector{T}, s0::Int, Ct::Matrix{T}, W::Matrix{T}, jw::Int, lo::Int, hi::Int, d::Int) where T
+    @inbounds for k in 1:d
+        w = W[k, jw]
+        @simd ivdep for i in lo:hi
+            nz[s0 + i] -= Ct[i, k] * w
+        end  # COV_EXCL_LINE (the end of a @simd loop is never counted)
+    end
+    return nothing
+end
 
-function reduce_block_kernel!(S::Matrix{T}, g_S, E, C, b_e, cols, ws::ReduceBlockWorkspace{T}, s_de::Union{StaticInt, Int}) where T
+# The block solved (W = E⁻¹ C, z = E⁻¹ b_e), its coupling transposed into Ct, g_S reduced and the runs of `cols` found.
+# Returns the number of runs, -1 (nothing written) if the block cannot be inverted.
+@inline function prepare_block!(g_S, E, C, b_e, cols, ws::ReduceBlockWorkspace{T}, s_de::Union{StaticInt, Int}) where T
     m = length(cols)
     # A block that fails the Cholesky test is tried again by the positive semi-definite fallback (improvements.md item 42)
-    (solve_block!(inv_sym_block, ws, E, C, b_e, m, s_de) || solve_block!(inv_psd_damped, ws, E, C, b_e, m, s_de)) || return false
-    Ct, W, z, runs = ws.Ct, ws.W, ws.z, ws.runs
+    (solve_block!(inv_sym_block, ws, E, C, b_e, m, s_de) || solve_block!(inv_psd_damped, ws, E, C, b_e, m, s_de)) || return -1
+    Ct, z, runs = ws.Ct, ws.z, ws.runs
     nruns = 0
     @inbounds for j in 1:m
         acc = 0.0
@@ -829,6 +855,13 @@ function reduce_block_kernel!(S::Matrix{T}, g_S, E, C, b_e, cols, ws::ReduceBloc
         end
     end
     @inbounds runs[nruns + 1] = m + 1
+    return nruns
+end
+
+function reduce_block_kernel!(S::Matrix{T}, g_S, E, C, b_e, cols, ws::ReduceBlockWorkspace{T}, s_de::Union{StaticInt, Int}) where T
+    nruns = prepare_block!(g_S, E, C, b_e, cols, ws, s_de)
+    nruns < 0 && return false
+    Ct, W, runs = ws.Ct, ws.W, ws.runs
     @inbounds for q in 1:nruns, j in runs[q]:runs[q + 1] - 1
         cj = Int(cols[j])
         for p in 1:q
@@ -837,4 +870,37 @@ function reduce_block_kernel!(S::Matrix{T}, g_S, E, C, b_e, cols, ws::ReduceBloc
         end
     end
     return true
+end
+
+# The sparse target: each run of rows in a column of `S` is a run of its stored values, found by bisection from the
+# previous run of the same column (the runs are in increasing rows)
+function reduce_block_kernel!(S::SparseMatrixCSC{T}, g_S, E, C, b_e, cols, ws::ReduceBlockWorkspace{T}, s_de::Union{StaticInt, Int}) where T
+    nruns = prepare_block!(g_S, E, C, b_e, cols, ws, s_de)
+    nruns < 0 && return false
+    Ct, W, runs = ws.Ct, ws.W, ws.runs
+    nz, rv, cp = nonzeros(S), rowvals(S), S.colptr
+    @inbounds for q in 1:nruns, j in runs[q]:runs[q + 1] - 1
+        cj = Int(cols[j])
+        k, kend = Int(cp[cj]), Int(cp[cj + 1]) - 1
+        for p in 1:q
+            lo = runs[p]
+            hi = p == q ? j : runs[p + 1] - 1
+            k = first_row_at_least(rv, Int(cols[lo]), k, kend)
+            (k + hi - lo <= kend && rv[k] == cols[lo] && rv[k + hi - lo] == cols[hi]) ||
+                throw(ArgumentError("Entries $(cols[lo]):$(cols[hi]) of column $cj are not all in the pattern of S"))
+            subtract_run!(nz, k - lo, Ct, W, j, lo, hi, s_de)
+            k += hi - lo + 1
+        end
+    end
+    return true
+end
+
+# The first position in lo:hi of `rowval` (sorted) holding a row of at least `row` (hi + 1 if none)
+@inline function first_row_at_least(rowval::AbstractVector, row::Int, lo::Int, hi::Int)
+    hi += 1
+    @inbounds while lo < hi
+        mid = (lo + hi) >>> 1
+        rowval[mid] < row ? (lo = mid + 1) : (hi = mid)
+    end
+    return lo
 end
