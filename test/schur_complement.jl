@@ -44,9 +44,17 @@ using Test, BlockLinearSystems, LinearAlgebra, Random
     # The default workspace gives the same
     S2, g2 = zeros(nr, nr), zeros(nr)
     @test schur_complement!(S2, g2, H, b) && S2 == S && g2 == g
-    # A singular eliminated block: false
+    # A zero eliminated block is positive semi-definite: its pseudo-inverse is zero (improvements.md item 42)
     H0 = SchurBlockHessian{Float64, Matrix{Float64}}(st)
-    @test !schur_complement!(S, g, H0, b)
+    @test schur_complement!(S, g, H0, b) && iszero(S) && g == b[r]
+    # An indefinite one: false
+    Hi = SchurBlockHessian{Float64, Matrix{Float64}}(st)
+    Ai = copy(A)
+    Ai[rng_of(3), rng_of(3)] = -A[rng_of(3), rng_of(3)]
+    for k in 1:5, l in k:5
+        (k == l || shares(k, l)) && addblock!(Hi, k, l, Ai, rng_of(k), rng_of(l))
+    end
+    @test !schur_complement!(S, g, Hi, b)
     @test_throws DimensionMismatch schur_complement!(zeros(nr + 1, nr + 1), g, H, b)
     @test_throws DimensionMismatch schur_complement!(S, zeros(nr - 1), H, b)
     @test_throws DimensionMismatch schur_complement!(S, g, H, zeros(n + 1))
@@ -87,9 +95,9 @@ end
     ws3 = reduce_block_workspace(Float64, 3, nr)
     reduce_block!(S, g, E, C, be, cols, ws3)
     @test (@allocated reduce_block!(S, g, E, C, be, cols, ws3)) == 0
-    # A singular block: false, nothing written
+    # An indefinite block: false, nothing written
     S0, g0 = copy(S), copy(g)
-    @test !reduce_block!(S, g, zeros(3, 3), C, be, cols, ws3)
+    @test !reduce_block!(S, g, -E, C, be, cols, ws3)
     @test S == S0 && g == g0
     @test_throws DimensionMismatch reduce_block!(S, g, E, C, be, [1, 2], ws3)
 end

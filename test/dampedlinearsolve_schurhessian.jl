@@ -337,16 +337,16 @@ end
     end
 end
 
-@testset "Large eliminated blocks: singular blocks are reported, kernels do not allocate (M5)" begin
+@testset "Large eliminated blocks: indefinite blocks are reported, kernels do not allocate (M5)" begin
     for de in (6, 12)   # generic static tier and dynamic tier
         rng = Random.Xoshiro(de)
         q = SchurTestProblem(rng, [6, 6], [de, de], [[1, 2], [1, 2]])
         H = dense_schur_hessian(q)
-        # Make eliminated block 2 rank deficient: an outer product of one vector
+        # Make eliminated block 2 indefinite (a singular, positive semi-definite one takes the fallback of item 42)
         st = H.structure
         eo = st.eoffsets[2]
-        v = randn(rng, de)
-        H.E_data[eo:eo+de^2-1] .= vec(v * v')
+        v, u = randn(rng, de), normalize(randn(rng, de))
+        H.E_data[eo:eo+de^2-1] .= vec(v * v' - 0.1 * u * u')   # least eigenvalue at least -1/10: damping by 1 repairs it
         ls = SOOExt.DenseSchurLinearSystem(H, copy(q.b), zeros(length(q.b)))
         DampedLinearSolve.dampen!(ls, 0.0)
         @test DampedLinearSolve.solve!(ls) == DampedLinearSolve.NotPositiveDefinite

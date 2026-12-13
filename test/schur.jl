@@ -416,12 +416,25 @@ using BlockLinearSystems: expand_block_perm   # internal names
     g_S_degen = zeros(nr)
     BlockLinearSystems.reset_schur_dense!(S_degen, R, scaling_r, 0.0, ws_degen)
 
-    # Reduction with lambda = 0 must fail on eliminated block 1
+    # Reduction with lambda = 0: the rank-1 block is positive semi-definite, so the fallback inverts it (its
+    # pseudo-inverse, improvements.md item 42) and the reduction succeeds
     success_degen = BlockLinearSystems.reduce_schur_dense!(
         S_degen, g_S_degen, b_r, b_e, scaling_e, 0.0,
         structure_K1, E_data_degen, C_data, ws_degen
     )
-    @test success_degen == false
+    @test success_degen == true
+    @test ws_degen.failed_block[] == 0
+    # Made indefinite (rank 1 minus another rank 1), it fails on eliminated block 1
+    w_rank1 = randn(3)
+    for j in 1:3, i in 1:3
+        E_data_degen[eo1 + (j-1)*3 + i - 1] = E_rank1[i, j] - w_rank1[i] * w_rank1[j]
+    end
+    BlockLinearSystems.reset_schur_dense!(S_degen, R, scaling_r, 0.0, ws_degen)
+    success_indef = BlockLinearSystems.reduce_schur_dense!(
+        S_degen, g_S_degen, b_r, b_e, scaling_e, 0.0,
+        structure_K1, E_data_degen, C_data, ws_degen
+    )
+    @test success_indef == false
     @test ws_degen.failed_block[] == 1
 
     # --------------------------------------------------------------------------

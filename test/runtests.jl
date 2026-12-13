@@ -28,7 +28,7 @@ end
 #   serial:   everything else, which behaves the same on any number of threads
 const TEST_GROUPS = (
     serial = ["aqua.jl", "exports.jl", "SparseBlockLinearSystem.jl", "DenseBlockLinearSystem.jl", "BlockRLE.jl",
-              "typestability.jl", "helpers.jl", "kernels.jl", "schur.jl", "schur_problems.jl", "linalg.jl",
+              "typestability.jl", "helpers.jl", "kernels.jl", "psd_inverse.jl", "schur.jl", "schur_problems.jl", "linalg.jl",
               "schur_jacobian.jl", "schur_description.jl", "schur_hessian.jl", "diagonal_blocks.jl", "schur_assembly.jl", "zero.jl", "readme.jl", "precision.jl", "conditioning.jl", "products.jl", "schur_complement.jl",
               # the DampedLinearSolve extension: the QR-eliminated systems through the linear-system contract
               "dampedlinearsolve_qrelimination.jl"],
