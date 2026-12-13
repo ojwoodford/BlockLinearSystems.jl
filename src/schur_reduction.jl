@@ -9,12 +9,12 @@ The reduction runs in two phases. Phase 1 (parallel over chunks of eliminated bl
 columns of `S` (and entries of `g_S`) that it owns, so no per-chunk copies of `S` are needed and nothing
 has to be merged afterwards.
 
-Memory: `E_inv` takes `d_e²` values per eliminated block, and when any eliminated block is above
-`BlockLinearSystems.D_STATIC` each chunk also holds a `d_max × 2d_max` scratch matrix (`d_max` the largest
-eliminated dimension). Eliminated blocks up to 65535 are supported, but large ones cost memory accordingly.
+Memory: `E_inv` takes `d_e²` values per eliminated block, and each chunk holds a `d_max × 3d_max` scratch matrix
+(`d_max` the largest eliminated dimension, at least 3), for the Cholesky factor of a block above
+`BlockLinearSystems.D_STATIC` and for the positive semi-definite fallback (psd_inverse.jl). Eliminated blocks up to 65535 are supported, but large ones cost memory accordingly.
 """
 struct SchurReductionWorkspace{T}
-    W_scratch::Vector{Matrix{T}}          # per chunk: max_De x 2max_De scratch for blocks above D_STATIC (0 x 0 otherwise), for phase 1
+    W_scratch::Vector{Matrix{T}}          # per chunk: max_De x 3max_De scratch for phase 1 (the factor above D_STATIC; the fallback's eigen-decomposition)
     t_scratch::Vector{Vector{Float64}}    # per chunk: max_De scratch for the back-substitution of blocks above D_STATIC (empty otherwise)
     W_data::Vector{T}                     # W_er = E_e^-1 C_er for every coupling, same layout as C_data
     E_inv_data::Vector{T}                 # Cached E_e(lambda)^-1: length sum_e d_e^2
@@ -51,9 +51,9 @@ end
 function SchurReductionWorkspace{T}(structure::SchurStructure, nchunks::Int) where T
     max_De = max_run_blocksize(structure.e_dims; init=3)
 
-    # One scratch matrix per phase-1 chunk, only used for blocks above D_STATIC
+    # One scratch matrix per phase-1 chunk: for blocks above D_STATIC, and for the fallback of psd_inverse.jl at any size
     nscratch = max(nchunks, maximum(length, structure.chunks; init=1))
-    W_scratch = [Matrix{T}(undef, max_De > D_STATIC ? max_De : 0, max_De > D_STATIC ? 2max_De : 0) for _ in 1:nscratch]
+    W_scratch = [Matrix{T}(undef, max_De, 3max_De) for _ in 1:nscratch]
     t_scratch = [Vector{Float64}(undef, max_De > D_STATIC ? max_De : 0) for _ in 1:nscratch]
 
     total_r_size = sum(Int(d)^2 for d in structure.e_dims; init=0)
@@ -122,7 +122,7 @@ O(d^2) per coupling row; no allocation).
 # each coupling column C scaled by s_e and its retained variable's s_r (`s_r`, `s_e` the scale's two parts; ones when
 # off). E⁻¹, z and W are then the scaled system's.
 @inline function factor_eliminated!(inverter::F,
-    E_inv_data::Vector{T}, z_data::Vector{<:Real}, W_data::Vector{T}, ::Matrix{T},
+    E_inv_data::Vector{T}, z_data::Vector{<:Real}, W_data::Vector{T}, scratch::Matrix{T},
     structure::SchurStructure, E_data::Vector{T}, C_data::Vector{T},
     b_e::AbstractVector, scaling_e::AbstractVector, lambda::Real, e::Int, s_de::StaticInt{De},
     s_r::AbstractVector, s_e::AbstractVector
@@ -137,7 +137,7 @@ O(d^2) per coupling row; no allocation).
         j = (k - 1) ÷ De + 1
         @inbounds scaled(T, E_data[eo + k - 1], se[i] * se[j])
     end)
-    res = inverter(Es, one(T), damp)
+    res = inverter(Es, one(T), damp, scratch)
     res.success || return false
     E_inv = res.invH
     @inbounds for i in 1:(De * De)
@@ -727,7 +727,7 @@ end
         j = (k - 1) ÷ D + 1
         @inbounds T(i <= j ? E[i, j] : E[j, i])
     end)
-    res = inverter(Es, one(T), zero(SVector{D, T}))
+    res = inverter(Es, one(T), zero(SVector{D, T}), ws.F)
     res.success || return false
     z = res.invH * SVector{D, T}(ntuple(i -> @inbounds(T(b_e[i])), Val(D)))
     @inbounds for i in 1:D

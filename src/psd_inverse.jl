@@ -92,19 +92,27 @@ end
     return acc
 end
 
-# The fallback in registers, for the static sizes. Not inlined: the fast path stays as small as it was.
-@noinline function inv_psd_block(H::SMatrix{D, D, T}) where {D, T}
-    A = MMatrix{D, D, T, D * D}(H)
-    V = MMatrix{D, D, T, D * D}(undef)
+# The fallback for the static sizes, its result in registers. The eigen-decomposition works in `scratch` (at least D × 3D:
+# the block, its eigenvectors and its inverse side by side), not in MMatrix storage, which Julia 1.10, and later versions
+# under coverage, put on the heap. Not inlined: the fast path stays as small as it was.
+@noinline function inv_psd_block(H::SMatrix{D, D, T}, scratch::AbstractMatrix{T}) where {D, T}
+    A = view(scratch, 1:D, 1:D)
+    V = view(scratch, 1:D, D + 1:2D)
+    Hinv = view(scratch, 1:D, 2D + 1:3D)
+    @inbounds for j in 1:D, i in 1:D
+        A[i, j] = H[i, j]
+    end
     psd_inverse!(A, V, D) || return (invH = zeros(SMatrix{D, D, T, D * D}), success = false)
-    Hinv = MMatrix{D, D, T, D * D}(undef)
     @inbounds for j in 1:D, i in 1:D
         Hinv[i, j] = psd_inverse_entry(A, V, i, j, D)
     end
-    return (invH = SMatrix(Hinv), success = true)
+    return (invH = SMatrix{D, D, T, D * D}(Hinv), success = true)
 end
 
-# The pseudo-inverse of the damped block `H + lambda * diag(scale)`, with `inv_sym_block`'s signature, so that the kernels
-# take either as their inverter (a type parameter: the code for `inv_sym_block` is unchanged by the fallback)
-@inline inv_psd_damped(H::SMatrix{P, P, T}, lambda::T, scale::SVector{P, T}) where {P, T} =
-    inv_psd_block(H + lambda * SMatrix{P, P, T}(Diagonal(scale)))
+# The kernels' two inverters, tried in turn, with the same signature: `inv_sym_block` (which needs no scratch) and the
+# pseudo-inverse of the damped block `H + lambda * diag(scale)`. The inverter is a type parameter of the kernels, so their
+# code for `inv_sym_block` is what it was before the fallback was added.
+@inline inv_sym_block(H::SMatrix{P, P, T}, lambda::T, scale::SVector{P, T}, ::AbstractMatrix) where {P, T} =
+    inv_sym_block(H, lambda, scale)
+@inline inv_psd_damped(H::SMatrix{P, P, T}, lambda::T, scale::SVector{P, T}, scratch::AbstractMatrix{T}) where {P, T} =
+    inv_psd_block(H + lambda * SMatrix{P, P, T}(Diagonal(scale)), scratch)

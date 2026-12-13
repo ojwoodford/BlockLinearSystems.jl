@@ -17,8 +17,12 @@ end
 # What the kernels do with an eliminated block: inv_sym_block, and the fallback if that fails
 function inv_eliminated_block(H::SMatrix{D, D, T}, lambda::T, scale::SVector{D, T}) where {D, T}
     res = inv_sym_block(H, lambda, scale)
-    return res.success ? res : inv_psd_block(H + lambda * SMatrix{D, D, T}(Diagonal(scale)))
+    return res.success ? res : inv_psd_block(H + lambda * SMatrix{D, D, T}(Diagonal(scale)), zeros(T, D, 3D))
 end
+
+# The bytes the fallback allocates, after a warm-up
+psd_first(H, scratch) = inv_psd_block(H, scratch).invH[1]
+psd_allocs(H, scratch) = (psd_first(H, scratch); @allocated psd_first(H, scratch))
 
 @testset "inv_sym_block, then inv_psd_block, $T" for T in (Float64, Float32)
     rng = MersenneTwister(42)
@@ -30,11 +34,13 @@ end
             scale = SVector{D, T}(abs.(diag(H)))
             res = inv_sym_block(H, lambda, scale)
             @test res.success
-            @test inv_psd_block(H + lambda * SMatrix{D, D, T}(Diagonal(scale))).invH ≈ res.invH rtol = 100 * sqrt(eps(T))
+            @test inv_psd_block(H + lambda * SMatrix{D, D, T}(Diagonal(scale)), zeros(T, D, 3D)).invH ≈ res.invH rtol = 100 * sqrt(eps(T))
         end
-        # Positive semi-definite, of every rank below D: the pseudo-inverse
+        # Positive semi-definite, of every rank below D: the pseudo-inverse. The eigenvalues kept are well above the
+        # threshold (in [0.2, 1]), so that the reference's threshold does not matter
         for rank in 0:D - 1
-            E, _, _ = gn_block(rng, T, D, rank, 1)
+            Q = qr(randn(rng, D, D)).Q * Matrix(I, D, D)
+            E = Q * Diagonal([0.2 .+ 0.8 .* rand(rng, rank); zeros(D - rank)]) * Q'
             H = SMatrix{D, D, T}((E + E') / 2)
             @test !inv_sym_block(H, zero(T), z).success
             res = inv_eliminated_block(H, zero(T), z)
@@ -58,11 +64,8 @@ end
         tiny = SMatrix{D, D, T}(Diagonal([-singular_tol(T) / 2; ones(T, D - 1)]))
         @test inv_eliminated_block(tiny, zero(T), z).success == (D > 1)
         # The fallback allocates nothing
-        f(H) = inv_psd_block(H).invH[1]
         E, _, _ = gn_block(rng, T, D, D - 1, 1)
-        Hs = SMatrix{D, D, T}((E + E') / 2)
-        f(Hs)
-        @test (@allocated f(Hs)) == 0
+        @test psd_allocs(SMatrix{D, D, T}((E + E') / 2), zeros(T, D, 3D)) == 0
     end
 end
 
@@ -93,6 +96,10 @@ end
         S2, g2 = zeros(T, nr, nr), zeros(nr)
         reduce_block!(S2, g2, E, C, be, cols, ws)
         @test (@allocated reduce_block!(S2, g2, E, C, be, cols, ws)) == 0
+        # Indefinite: false, nothing written
+        S3, g3 = copy(S2), copy(g2)
+        @test !reduce_block!(S2, g2, E - T(norm(E) + 1) * I, C, be, cols, ws)
+        @test S2 == S3 && g2 == g3
     end
 end
 
