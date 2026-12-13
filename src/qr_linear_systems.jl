@@ -309,8 +309,8 @@ function reduced_solve!(ls::QRSchurLinearSystem, red::SparseQRReduced, ::Union{S
     return status
 end
 
-# S = J̃ᵀJ̃ + λ diag(s_r) (upper triangle), then the dense Schur system's rule: Cholesky, falling back to
-# Bunch-Kaufman, or Bunch-Kaufman for :ldl
+# S = J̃ᵀJ̃ + λ diag(s_r) (upper triangle), then the dense Schur system's rule: Cholesky (NotPositiveDefinite if it
+# fails), or Bunch-Kaufman for :ldl
 function reduced_solve!(ls::QRSchurLinearSystem, red::DenseNormalReduced, s::Union{StaticSymbol{:cholesky}, StaticSymbol{:ldl}}, lambda, s_r)
     sys = red.sys
     S, g = getA(sys), getb(sys)
@@ -333,7 +333,7 @@ function reduced_solve!(ls::QRSchurLinearSystem, red::AbstractLinearSystem, s::S
     return status
 end
 
-# Sparse S, then CHOLMOD Cholesky falling back to LDLᵀ, or LDLᵀ for :ldl: the sparse Schur system's rule
+# Sparse S, then CHOLMOD Cholesky (NotPositiveDefinite if it fails), or LDLᵀ for :ldl: the sparse Schur system's rule
 # The sparse reduced normal equations are solved here, not through a DampedLinearSolve sparse system: the reduction
 # writes one triangle of S, which a DampedLinearSolve sparse system (full symmetric storage) would need mirrored every
 # solve, and its LDLᵀ is LDLFactorizations' full-matrix path, not the upper-triangle one used here, so the iterates
@@ -349,11 +349,10 @@ function reduced_solve!(ls::QRSchurLinearSystem, red::SparseNormalReduced, s::Un
     if !(s isa StaticSymbol{:ldl}) && !isnothing(red.S_chol)
         refresh_cholmod!(red.S_chol, red.S)
         LinearAlgebra.cholesky!(red.S_factor, red.S_chol; check = false)
-        if LinearAlgebra.issuccess(red.S_factor)
-            cholmod_ldiv!(red.sol, red.S_factor, red.rhs)
-            copyto!(ls.xr, red.sol)
-            return Success
-        end
+        LinearAlgebra.issuccess(red.S_factor) || return NotPositiveDefinite
+        cholmod_ldiv!(red.sol, red.S_factor, red.rhs)
+        copyto!(ls.xr, red.sol)
+        return Success
     end
     F = ldl_factorize!(Symmetric(red.S, :U), red.S_factor_ldl)
     factorized(F) || return NotPositiveDefinite

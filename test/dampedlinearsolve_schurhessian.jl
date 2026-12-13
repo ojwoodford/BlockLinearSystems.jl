@@ -133,7 +133,7 @@ end
     @test ls1.S == ls2.S && ls1.r_to_s_map == ls2.r_to_s_map
 end
 
-@testset "BlockLinearSystemsExt: undamped solves use Cholesky, fall back on failure (B5)" begin
+@testset "BlockLinearSystemsExt: undamped solves use Cholesky, NotPositiveDefinite on failure (B5)" begin
     p = standard_problem()
     n = length(p.b)
     x_ref = reference_solve(p, 0.0, ones(n))
@@ -154,14 +154,18 @@ end
             # An Indefinite solve has solved the whole system, x_e included (DampedLinearSolve's contract): checked on
             # a stale x, so that a skipped back-substitution shows
             x_full = bunchkaufman(Symmetric(q.H)) \ q.b
-            for solver in (:auto, :ldl)
+            ls = make_schur_ls(kind, q)
+            DampedLinearSolve.dampen!(ls, 0.0)
+            DampedLinearSolve.getx(ls) .= NaN
+            @test DampedLinearSolve.solve!(ls, :ldl) == DampedLinearSolve.Indefinite
+            @test norm(DampedLinearSolve.getx(ls) - x_full) <= 1e-10 * norm(x_full)
+            # :auto and :cholesky are Cholesky alone: a failure is NotPositiveDefinite, with no LDLᵀ fallback
+            for solver in (:auto, :cholesky)
                 ls = make_schur_ls(kind, q)
                 DampedLinearSolve.dampen!(ls, 0.0)
-                DampedLinearSolve.getx(ls) .= NaN
-                @test DampedLinearSolve.solve!(ls, solver) == DampedLinearSolve.Indefinite
-                @test norm(DampedLinearSolve.getx(ls) - x_full) <= 1e-10 * norm(x_full)
+                @test DampedLinearSolve.solve!(ls, solver) == DampedLinearSolve.NotPositiveDefinite
             end
-            # With enough damping it is positive definite again, and the fallback is not needed
+            # With enough damping it is positive definite again, and Cholesky succeeds
             ls = make_schur_ls(kind, q)
             DampedLinearSolve.dampen!(ls, 100.0)
             @test DampedLinearSolve.solve!(ls) == DampedLinearSolve.Success
@@ -576,14 +580,14 @@ end
     @test isconcretetype(fieldtype(typeof(ls), :S_factor))
 end
 
-# AS3: the dense Schur system's Bunch-Kaufman solve, for :ldl and as :auto's fallback, against the solve of the reduced
-# system as it was written before: Cholesky (for :auto), then LinearAlgebra's bunchkaufman
+# AS3: the dense Schur system's reduced solve against a reference solve of the reduced system: Cholesky alone for
+# :auto (NotPositiveDefinite if it fails), LinearAlgebra's bunchkaufman for :ldl
 function as3_reference(ls, solver)
     SOOExt.build_reduced!(ls) || return (DampedLinearSolve.NotPositiveDefinite, nothing)
     S, g = copy(ls.S), copy(ls.g_S)
     if solver === :auto
         F = cholesky(Symmetric(copy(S), :U); check = false)
-        issuccess(F) && return (DampedLinearSolve.Success, F \ g)
+        return issuccess(F) ? (DampedLinearSolve.Success, F \ g) : (DampedLinearSolve.NotPositiveDefinite, nothing)
     end
     bk = bunchkaufman(Symmetric(S, :U); check = false)
     issuccess(bk) || return (DampedLinearSolve.NotPositiveDefinite, nothing)
@@ -592,13 +596,13 @@ function as3_reference(ls, solver)
 end
 as3_solve_allocs(ls, s) = @allocated DampedLinearSolve.solve!(ls, s)
 
-@testset "The dense Schur system's Bunch-Kaufman solve equals the reduced reference and allocates nothing (AS3)" begin
+@testset "The dense Schur system's reduced solve equals the reduced reference and allocates nothing (AS3)" begin
     p = standard_problem()
     q = standard_problem()
     q.H[1, 1] = -50.0                        # S indefinite, so Cholesky fails
     zeroS(ls) = (ls.H.R .= 0; ls.H.C_data .= 0; ls)   # S = 0: Bunch-Kaufman finds an exactly zero pivot
     for (name, mk, expected) in (("positive definite", () -> make_schur_ls(:dense, p), Dict(:auto => :Success, :ldl => :Success)),
-                                 ("indefinite", () -> make_schur_ls(:dense, q), Dict(:auto => :Indefinite, :ldl => :Indefinite)),
+                                 ("indefinite", () -> make_schur_ls(:dense, q), Dict(:auto => :NotPositiveDefinite, :ldl => :Indefinite)),
                                  ("singular", () -> zeroS(make_schur_ls(:dense, p)), Dict(:auto => :NotPositiveDefinite, :ldl => :NotPositiveDefinite)))
         for s in (:auto, :ldl)
             @testset "$name, $s" begin

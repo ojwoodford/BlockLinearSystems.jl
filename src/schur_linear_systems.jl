@@ -4,7 +4,7 @@ const REDUCED_SOLVERS = (:auto, :cholesky, :ldl)
 const ReducedSolver = Union{StaticSymbol{:auto}, StaticSymbol{:cholesky}, StaticSymbol{:ldl}}
 function check_reduced_solver(linsolver)
     sym = linsolver_symbol(linsolver)
-    sym in REDUCED_SOLVERS || throw(ArgumentError("linsolver = :$sym is not implemented for the reduced system of a SchurBlockHessian; use :auto or :cholesky (Cholesky, falling back to Bunch-Kaufman) or :ldl (Bunch-Kaufman)."))
+    sym in REDUCED_SOLVERS || throw(ArgumentError("linsolver = :$sym is not implemented for the reduced system of a SchurBlockHessian; use :auto or :cholesky (Cholesky) or :ldl (Bunch-Kaufman, or LDLᵀ when sparse)."))
     return nothing
 end
 
@@ -15,7 +15,7 @@ const REDUCED_ELTYPES = (Float64, Float32)
 # Float32 matrix to Float64, SparseArrays 1.13 factorizes it in Float32 (checked by building and solving)
 reduced_cholmod(::Type{T}) where T = T === Float64 || T <: SparseArrays.CHOLMOD.VTypes
 # Decision 10: the dense reduced solves (LAPACK Cholesky and Bunch-Kaufman, through DampedLinearSolve) offer Float32; of
-# the sparse ones, LDLᵀ (LDLFactorizations) does, and :auto and :cholesky (CHOLMOD, falling back to LDLᵀ) only where
+# the sparse ones, LDLᵀ (LDLFactorizations) does, and :auto and :cholesky (CHOLMOD) only where
 # CHOLMOD does. Anything else is an ArgumentError when the system is built, naming the solvers that do.
 function check_reduced_eltype(H::SchurBlockHessian{T}, linsolver) where T
     T in REDUCED_ELTYPES || throw(ArgumentError("A SchurBlockHessian{$T} has element type $T; a linear system is built in Float64 or Float32."))
@@ -308,14 +308,15 @@ end
 build_reduced!(ls::DenseSchurLinearSystem) = build_reduced!(ls, UnitScale(length(ls.x_r)), UnitScale(length(ls.x_e)))
 
 # The reduced solve of a dense S, through the DampedLinearSolve system holding it (which factors a copy, so S
-# is left as built): Cholesky, falling back to Bunch-Kaufman, for :auto and :cholesky; Bunch-Kaufman for :ldl
+# is left as built): Cholesky for :auto and :cholesky, Bunch-Kaufman for :ldl. A failed Cholesky is NotPositiveDefinite,
+# with no fallback, as for DampedLinearSolve's own systems: an iterator treats an Indefinite step as a failure anyway
+# (SecondOrderOptimization's solvestep!!), and a sparse fallback (LDLFactorizations) could take far longer than
+# raising the damping and solving again. A caller that wants an Indefinite solve asks for :ldl.
 function solve_reduced_dense!(red, ::StaticSymbol{:ldl})
     return solve!(red, static(:ldl))
 end
 function solve_reduced_dense!(red, ::Union{StaticSymbol{:auto}, StaticSymbol{:cholesky}})
-    status = solve!(red, static(:cholesky))
-    status == Success && return status
-    return solve!(red, static(:ldl))
+    return solve!(red, static(:cholesky))
 end
 
 DampedLinearSolve.solve!(ls::DenseSchurLinearSystem) = DampedLinearSolve.solve!(ls, static(:auto))
@@ -385,16 +386,9 @@ function schur_solve!(ls::SparseSchurLinearSystem, solver_opt::ReducedSolver, s,
     else
         refresh_cholmod!(ls.S_chol, ls.S)
         LinearAlgebra.cholesky!(ls.S_factor, ls.S_chol; check=false)
-        if !LinearAlgebra.issuccess(ls.S_factor)
-            F = ldl_factorize!(Symmetric(ls.S, :U), ls.S_factor_ldl)
-            if !factorized(F)
-                return NotPositiveDefinite
-            end
-            ldiv!(ls.sol, F, ls.rhs)
-            is_indefinite(F) && (status = Indefinite)
-        else
-            cholmod_ldiv!(ls.sol, ls.S_factor, ls.rhs)
-        end
+        # No fallback (see solve_reduced_dense!)
+        LinearAlgebra.issuccess(ls.S_factor) || return NotPositiveDefinite
+        cholmod_ldiv!(ls.sol, ls.S_factor, ls.rhs)
     end
     copyto!(ls.x_r, ls.sol)
 

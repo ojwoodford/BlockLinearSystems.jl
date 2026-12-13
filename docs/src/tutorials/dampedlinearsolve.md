@@ -10,8 +10,8 @@ contract (SecondOrderOptimization.jl, for one) runs on them unchanged; nothing e
 
 | Prototype | System | `linsolver` for the reduced system |
 |---|---|---|
-| [`SchurBlockHessian`](@ref) with a dense `R` | dense Schur complement | `:auto`, `:cholesky` (Cholesky, falling back to Bunch–Kaufman), `:ldl` (Bunch–Kaufman) |
-| [`SchurBlockHessian`](@ref) with a [`SparseBlockLinearSystem`](@ref) `R` | sparse Schur complement | `:auto`, `:cholesky` (CHOLMOD, falling back to LDLᵀ), `:ldl` (LDLᵀ) |
+| [`SchurBlockHessian`](@ref) with a dense `R` | dense Schur complement | `:auto`, `:cholesky` (Cholesky), `:ldl` (Bunch–Kaufman) |
+| [`SchurBlockHessian`](@ref) with a [`SparseBlockLinearSystem`](@ref) `R` | sparse Schur complement | `:auto`, `:cholesky` (CHOLMOD), `:ldl` (LDLᵀ) |
 | [`SchurBlockJacobian`](@ref)`{T, Matrix{T}}` | QR elimination, dense reduced system | `:auto`, `:qr` (QR of the reduced Jacobian); `:cholesky`, `:ldl` (its normal equations); `:lsmr` (with Krylov.jl) |
 | [`SchurBlockJacobian`](@ref)`{T, SparseMatrixCSC{T, Int}}` | QR elimination, sparse reduced system | `:auto`, `:qr` (SPQR of the reduced Jacobian); `:cholesky`, `:ldl` (its normal equations); `:lsmr` (with Krylov.jl) |
 
