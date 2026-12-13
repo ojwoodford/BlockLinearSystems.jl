@@ -115,8 +115,11 @@ norm(getx(ls) - x_full) / norm(x_full)
 ```
 
 `getA(ls)` is the `SchurBlockHessian` the system reads: refill it (after `zero!`) and solve again for the next
-linearization. `solve!` reports `NotPositiveDefinite` if an eliminated block is numerically singular (or not
-positive definite) or the reduced system cannot be factored.
+linearization. `solve!` reports `NotPositiveDefinite` if an eliminated block is indefinite or not finite, or the
+reduced system cannot be factored. An eliminated block that is singular but positive semi-definite (a variable that the
+residuals determine only in some directions, under no damping) is not a failure: it is replaced by its pseudo-inverse, which
+drops the eigenvalues up to `τ·σ_max` (`τ` about `10⁻¹²` in `Float64`). For a Gauss–Newton block this gives the Schur
+complement in the limit of zero damping, and the back-substitution the least-norm step. A block that passes the Cholesky test is inverted as before.
 
 ## How the reduction works
 

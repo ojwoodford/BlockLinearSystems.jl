@@ -825,10 +825,17 @@ This solves the eliminated part of `(JᵀJ + λ·Diagonal(s)) x = Jᵀr`; `scali
 add `λ·s_r` to the diagonal of `J̃ᵀJ̃`. `lambda = 0` is undamped. `lambda` and `scaling_e` must be finite and
 non-negative: anything else throws `ArgumentError` before any table is written.
 
-Returns `false` if an eliminated block is numerically singular — `|U_kk| ≤ M·eps(T)·‖column k‖`, with
-`M` the table's row count (the rounding left on an exactly dependent column grows with the number of
-rows), which catches under-determined (`e_rows[e] < d_e`), rank-deficient and zero blocks without damping
-— or its table contains a non-finite value; `ws.failed_block[]` then holds the lowest failing block, as
+An eliminated block that is numerically rank deficient — `|U_kk| ≤ M·eps(T)·‖column k‖`, with `M` the table's row
+count (the rounding left on an exactly dependent column grows with the number of rows), as under-determined
+(`e_rows[e] < d_e`), rank-deficient and zero blocks are without damping — is reduced by its pseudo-inverse instead, as
+the Schur reduction inverts a singular positive semi-definite block (improvements.md item 42): the table is factored
+again with its zero damping rows set apart, and the top rows of the factor are rotated onto the singular directions of
+the damped block; those whose squared singular value is at most `singular_tol(T)` times the largest are dropped, their
+rows joining the reduced rows, and [`backsubstitute!`](@ref) gives the least-norm `x_e` of the block. The factored
+table is still an orthogonal transform of the damped one, rows permuted. Returns `false` if a table contains a
+non-finite value, or if a block's damping is not zero but too small to tell from rounding (fewer zero damping rows than
+dropped directions, so the reduced rows would not fit; a larger damping cures it); `ws.failed_block[]` then holds the
+lowest failing block, as
 for the Schur reduction. Free tables are copied, not checked.
 
 Statically sized in the eliminated dimension (unrolled over the columns) up to
@@ -846,7 +853,9 @@ reduce_qr!
 
 Recover the eliminated variables from the retained ones after [`reduce_qr!`](@ref): `x_e = U⁻¹ (q - B x_r)`
 for each eliminated block, from the top rows of its factored table. Equals the Schur
-`x_e = E⁻¹ (b_e - C x_r)` of `H = JᵀJ + λ·Diagonal(s)`. Static up to `D_STATIC` dimensions, dynamic above
+`x_e = E⁻¹ (b_e - C x_r)` of `H = JᵀJ + λ·Diagonal(s)`. A block reduced by its pseudo-inverse gets
+`x_e = Kᵀ diag(1/‖Kᵢ‖²) (q - B x_r)`, `K` its kept (orthogonal) top rows: the least-norm solution, as the Schur
+pseudo-inverse gives. Static up to `D_STATIC` dimensions, dynamic above
 (using the workspace scratch), threaded over chunks of eliminated blocks; allocation free (but see [Threading](@ref) for Julia 1.10).
 """
 backsubstitute!(::AbstractVector, ::AbstractVector, ::QRReductionWorkspace)

@@ -9,12 +9,12 @@ The reduction runs in two phases. Phase 1 (parallel over chunks of eliminated bl
 columns of `S` (and entries of `g_S`) that it owns, so no per-chunk copies of `S` are needed and nothing
 has to be merged afterwards.
 
-Memory: `E_inv` takes `d_e²` values per eliminated block, and when any eliminated block is above
-`BlockLinearSystems.D_STATIC` each chunk also holds a `d_max × d_max` scratch matrix (`d_max` the largest
-eliminated dimension). Eliminated blocks up to 65535 are supported, but large ones cost memory accordingly.
+Memory: `E_inv` takes `d_e²` values per eliminated block, and each chunk holds a `d_max × 3d_max` scratch matrix
+(`d_max` the largest eliminated dimension, at least 3), for the Cholesky factor of a block above
+`BlockLinearSystems.D_STATIC` and for the positive semi-definite fallback (psd_inverse.jl). Eliminated blocks up to 65535 are supported, but large ones cost memory accordingly.
 """
 struct SchurReductionWorkspace{T}
-    W_scratch::Vector{Matrix{T}}          # per chunk: max_De x max_De scratch for blocks above D_STATIC (0 x 0 otherwise), for phase 1
+    W_scratch::Vector{Matrix{T}}          # per chunk: max_De x 3max_De scratch for phase 1 (the factor above D_STATIC; the fallback's eigen-decomposition)
     t_scratch::Vector{Vector{Float64}}    # per chunk: max_De scratch for the back-substitution of blocks above D_STATIC (empty otherwise)
     W_data::Vector{T}                     # W_er = E_e^-1 C_er for every coupling, same layout as C_data
     E_inv_data::Vector{T}                 # Cached E_e(lambda)^-1: length sum_e d_e^2
@@ -51,9 +51,9 @@ end
 function SchurReductionWorkspace{T}(structure::SchurStructure, nchunks::Int) where T
     max_De = max_run_blocksize(structure.e_dims; init=3)
 
-    # One scratch matrix per phase-1 chunk, only used for blocks above D_STATIC
+    # One scratch matrix per phase-1 chunk: for blocks above D_STATIC, and for the fallback of psd_inverse.jl at any size
     nscratch = max(nchunks, maximum(length, structure.chunks; init=1))
-    W_scratch = [Matrix{T}(undef, max_De > D_STATIC ? max_De : 0, max_De > D_STATIC ? max_De : 0) for _ in 1:nscratch]
+    W_scratch = [Matrix{T}(undef, max_De, 3max_De) for _ in 1:nscratch]
     t_scratch = [Vector{Float64}(undef, max_De > D_STATIC ? max_De : 0) for _ in 1:nscratch]
 
     total_r_size = sum(Int(d)^2 for d in structure.e_dims; init=0)
@@ -103,11 +103,14 @@ trial_workspace(ws::SchurReductionWorkspace{T}) where T = SchurReductionWorkspac
 )
 
 """
-    factor_eliminated!(E_inv_data, z_data, W_data, scratch, structure, E_data, C_data, b_e, scaling_e, lambda, e, s_de)
+    factor_eliminated!(inverter, E_inv_data, z_data, W_data, scratch, structure, E_data, C_data, b_e, scaling_e, lambda, e, s_de)
 
 Phase 1 for eliminated block `e`: invert `E_e + lambda * diag(scaling)`, cache `E_inv` and
 `z_e = E_inv * b_e`, and store `W_er = E_inv * C_er` for every coupled retained block in `W_data`.
-Returns `false` if the damped block is numerically singular or not positive definite.
+`inverter` is `inv_sym_block` (Cholesky; `false` if the damped block is numerically singular or not positive definite)
+or, for a block that fails that, `inv_psd_damped` (the pseudo-inverse of a positive semi-definite block, psd_inverse.jl;
+`false` only if it is indefinite or not finite). The inverter is a type parameter, so the code for `inv_sym_block` is
+what it was before the fallback was added: a block that passes the test gives bit-identical results.
 
 `s_de` is a `StaticInt` for blocks of up to `D_STATIC` dimensions (register arithmetic), otherwise the
 `Int` dimension, which uses a LAPACK Cholesky on the `scratch` matrix (O(d^3) per eliminated block plus
@@ -118,12 +121,12 @@ O(d^2) per coupling row; no allocation).
 # Conditioned (conditioning.jl), the block is that of the scaled system: S_e E_e S_e, the damping λ·sc·s², b_e scaled and
 # each coupling column C scaled by s_e and its retained variable's s_r (`s_r`, `s_e` the scale's two parts; ones when
 # off). E⁻¹, z and W are then the scaled system's.
-@inline function factor_eliminated!(
-    E_inv_data::Vector{T}, z_data::Vector{<:Real}, W_data::Vector{T}, ::Matrix{T},
+@inline function factor_eliminated!(inverter::F,
+    E_inv_data::Vector{T}, z_data::Vector{<:Real}, W_data::Vector{T}, scratch::Matrix{T},
     structure::SchurStructure, E_data::Vector{T}, C_data::Vector{T},
     b_e::AbstractVector, scaling_e::AbstractVector, lambda::Real, e::Int, s_de::StaticInt{De},
     s_r::AbstractVector, s_e::AbstractVector
-) where {T, De}
+) where {F, T, De}
     eo = structure.eoffsets[e]
     sc_off = structure.boffsets_e[e]
 
@@ -134,7 +137,7 @@ O(d^2) per coupling row; no allocation).
         j = (k - 1) ÷ De + 1
         @inbounds scaled(T, E_data[eo + k - 1], se[i] * se[j])
     end)
-    res = inv_sym_block(Es, one(T), damp)
+    res = inverter(Es, one(T), damp, scratch)
     res.success || return false
     E_inv = res.invH
     @inbounds for i in 1:(De * De)
@@ -161,12 +164,12 @@ O(d^2) per coupling row; no allocation).
     return true
 end
 
-@inline function factor_eliminated!(
+@inline function factor_eliminated!(inverter::F,
     E_inv_data::Vector{T}, z_data::Vector{<:Real}, W_data::Vector{T}, scratch::Matrix{T},
     structure::SchurStructure, E_data::Vector{T}, C_data::Vector{T},
     b_e::AbstractVector, scaling_e::AbstractVector, lambda::Real, e::Int, de::Int,
     s_r::AbstractVector, s_e::AbstractVector
-) where T
+) where {F, T}
     eo = structure.eoffsets[e]
     sc_off = structure.boffsets_e[e]
 
@@ -178,23 +181,7 @@ end
         si = s_e[sc_off + i - 1]
         M[i, i] = T(Float64(M[i, i]) + lambda * scaling_e[sc_off + i - 1] * (si * si))
     end
-    # Cholesky; every pivot must be safely positive relative to its (damped) diagonal entry. The damped
-    # diagonal entry is recomputed from the inputs.
-    _, info = LinearAlgebra.LAPACK.potrf!('U', M)
-    info == 0 || return false
-    @inbounds for i in 1:de
-        si = s_e[sc_off + i - 1]
-        hii = Float64(E_data[eo + (i - 1) * (de + 1)]) * (si * si) + lambda * scaling_e[sc_off + i - 1] * (si * si)
-        ratio = abs2(M[i, i]) / hii
-        (isfinite(ratio) && ratio > singular_tol(T)) || return false
-    end
-    LinearAlgebra.LAPACK.potri!('U', M)
-
-    @inbounds for j in 1:de, i in 1:j
-        v = M[i, j]
-        E_inv_data[eo + (j - 1) * de + i - 1] = v
-        E_inv_data[eo + (i - 1) * de + j - 1] = v
-    end
+    invert_scratch!(inverter, E_inv_data, M, scratch, E_data, scaling_e, lambda, eo, sc_off, de, s_e) || return false
 
     @inbounds for i in 1:de
         acc = 0.0   # z_e is Float64: E⁻¹ in T times b_e in Float64, accumulated in Float64
@@ -224,6 +211,38 @@ end
     return true
 end
 
+# The inverse of the damped block in M (both triangles) into E_inv_data, above D_STATIC, by Cholesky. Every pivot must be
+# safely positive relative to its (damped) diagonal entry, which is recomputed from the inputs.
+@inline function invert_scratch!(::typeof(inv_sym_block), E_inv_data::Vector{T}, M, scratch, E_data, scaling_e, lambda,
+        eo::Int, sc_off::Int, de::Int, s_e) where T
+    _, info = LinearAlgebra.LAPACK.potrf!('U', M)
+    info == 0 || return false
+    @inbounds for i in 1:de
+        si = s_e[sc_off + i - 1]
+        hii = Float64(E_data[eo + (i - 1) * (de + 1)]) * (si * si) + lambda * scaling_e[sc_off + i - 1] * (si * si)
+        ratio = abs2(M[i, i]) / hii
+        (isfinite(ratio) && ratio > singular_tol(T)) || return false
+    end
+    LinearAlgebra.LAPACK.potri!('U', M)
+
+    @inbounds for j in 1:de, i in 1:j
+        v = M[i, j]
+        E_inv_data[eo + (j - 1) * de + i - 1] = v
+        E_inv_data[eo + (i - 1) * de + j - 1] = v
+    end
+    return true
+end
+# The same by the positive semi-definite fallback (psd_inverse.jl), the eigenvectors in the second half of the scratch
+@inline function invert_scratch!(::typeof(inv_psd_damped), E_inv_data::Vector{T}, M, scratch, E_data, scaling_e, lambda,
+        eo::Int, sc_off::Int, de::Int, s_e) where T
+    V = view(scratch, 1:de, size(scratch, 1) .+ (1:de))
+    psd_inverse!(M, V, de) || return false
+    @inbounds for j in 1:de, i in 1:de
+        E_inv_data[eo + (j - 1) * de + i - 1] = psd_inverse_entry(M, V, i, j, de)
+    end
+    return true
+end
+
 """
     factor_eliminated_group!(ws..., e_chunk, s_de) -> Bool
 
@@ -241,7 +260,10 @@ function factor_eliminated_group!(
     @inbounds for e in e_chunk
         fb = failed_block[]                  # a lower failure elsewhere: no block above it can be the lowest
         fb != 0 && e > fb && return false
-        if !factor_eliminated!(E_inv_data, z_data, W_data, scratch, structure, E_data, C_data, b_e, scaling_e, lambda, e, s_de, s_r, s_e)
+        # A block that fails the Cholesky test is tried again by the positive semi-definite fallback (improvements.md
+        # item 42), so that only an indefinite or non-finite block fails
+        if !(factor_eliminated!(inv_sym_block, E_inv_data, z_data, W_data, scratch, structure, E_data, C_data, b_e, scaling_e, lambda, e, s_de, s_r, s_e) ||
+             factor_eliminated!(inv_psd_damped, E_inv_data, z_data, W_data, scratch, structure, E_data, C_data, b_e, scaling_e, lambda, e, s_de, s_r, s_e))
             old = failed_block[]
             while (old == 0 || e < old)
                 old_val = Threads.atomic_cas!(failed_block, old, e)
@@ -628,7 +650,9 @@ The Schur complement of the eliminated blocks of `H`, undamped: `S = R - Σₑ C
 `g_S = b_r - Σₑ Cₑᵀ Eₑ⁻¹ b_e`, `b` in the layout of `H` (the retained entries, then the eliminated ones). This is the
 system in the retained variables of a problem whose eliminated variables are solved exactly at each retained point
 (variable projection, NLLSModel's `reduction = :project`), the damping left to its solver. Returns `false`, `S` and
-`g_S` then undefined, if an eliminated block is singular or not positive definite. `H` and `b` are not changed. With
+`g_S` then undefined, if an eliminated block is indefinite or not finite. A singular, positive semi-definite block is
+replaced by its pseudo-inverse, dropping the eigenvalues up to `τ·σ_max` (`τ` about `10⁻¹²` in `Float64`), which for a
+Gauss–Newton block gives the Schur complement in the limit of zero damping. `H` and `b` are not changed. With
 the workspace given, it allocates nothing.
 """
 function schur_complement!(S::Matrix{T}, g_S::AbstractVector, H::SchurBlockHessian{T, Matrix{T}}, b::AbstractVector,
@@ -647,7 +671,8 @@ function schur_complement!(S::Matrix{T}, g_S::AbstractVector, H::SchurBlockHessi
     return true
 end
 
-# The scratch of `reduce_block!`: the block's inverse (or factor, above D_STATIC), W = E⁻¹ C, E⁻¹ b_e, Cᵀ (one column per
+# The scratch of `reduce_block!`: above D_STATIC the block's factor (or, in the positive semi-definite fallback, the
+# block, its eigenvectors and its inverse, side by side), W = E⁻¹ C, E⁻¹ b_e, Cᵀ (one column per
 # eliminated entry, so that a run of retained entries is contiguous) and the runs of consecutive entries of `cols`
 mutable struct ReduceBlockWorkspace{T}
     F::Matrix{T}
@@ -664,7 +689,7 @@ The workspace of [`reduce_block!`](@ref) for eliminated blocks of up to `dmax` d
 retained entries, in element type `T`. It grows, allocating, if a call needs more.
 """
 reduce_block_workspace(::Type{T}, dmax::Integer, mmax::Integer) where T =
-    ReduceBlockWorkspace{T}(zeros(T, dmax, dmax), zeros(T, dmax, mmax), zeros(T, dmax), zeros(T, mmax, dmax), zeros(Int, mmax + 1))
+    ReduceBlockWorkspace{T}(zeros(T, dmax, 3dmax), zeros(T, dmax, mmax), zeros(T, dmax), zeros(T, mmax, dmax), zeros(Int, mmax + 1))
 
 """
     reduce_block!(S::Matrix{T}, g_S, E, C, b_e, cols, workspace) -> Bool
@@ -674,7 +699,8 @@ Reduce one eliminated block into a dense reduced system, undamped: `S[cols, cols
 read), `C` its `d × m` coupling to the `m` retained entries `cols` of `S`, `b_e` its gradient (`d`). This is the Schur
 complement of [`schur_complement!`](@ref) one eliminated block at a time, for a caller that reduces each block as soon
 as it is assembled and keeps none (NLLSModel's `reduction = :project` with immediate reduction). Returns `false`, and
-writes nothing, if `E` is not numerically positive definite. With a large enough workspace
+writes nothing, if `E` is indefinite or not finite; a singular, positive semi-definite `E` is treated as by
+[`schur_complement!`](@ref). With a large enough workspace
 ([`reduce_block_workspace`](@ref)) it allocates nothing. It is fastest when `cols` is made of runs of consecutive entries.
 """
 function reduce_block!(S::Matrix{T}, g_S::AbstractVector, E::AbstractMatrix, C::AbstractMatrix, b_e::AbstractVector,
@@ -683,7 +709,7 @@ function reduce_block!(S::Matrix{T}, g_S::AbstractVector, E::AbstractMatrix, C::
     m = length(cols)
     (size(E, 2) == d && size(C) == (d, m) && length(b_e) == d) ||
         throw(DimensionMismatch("E is $(size(E)), C $(size(C)), b_e $(length(b_e)) and cols $m: expected d × d, d × m, d and m"))
-    size(ws.F, 1) < d && (ws.F = zeros(T, d, d); ws.z = zeros(T, d))
+    size(ws.F, 1) < d && (ws.F = zeros(T, d, 3d); ws.z = zeros(T, d))
     if size(ws.W, 1) < d || size(ws.W, 2) < m
         dn, mn = max(d, size(ws.W, 1)), max(m, size(ws.W, 2))
         ws.W = zeros(T, dn, mn)
@@ -694,14 +720,14 @@ function reduce_block!(S::Matrix{T}, g_S::AbstractVector, E::AbstractMatrix, C::
     return dispatch_dim(s_de -> reduce_block_kernel!(S, g_S, E, C, b_e, cols, ws, s_de), d)
 end
 
-# E⁻¹ C into W and E⁻¹ b_e into z; false if E is not numerically positive definite (the stored-block reduction's checks)
-@inline function solve_block!(ws::ReduceBlockWorkspace{T}, E, C, b_e, m::Int, ::StaticInt{D}) where {T, D}
+# E⁻¹ C into W and E⁻¹ b_e into z, by `inverter` as in `factor_eliminated!` (the stored-block reduction's checks)
+@inline function solve_block!(inverter::F, ws::ReduceBlockWorkspace{T}, E, C, b_e, m::Int, ::StaticInt{D}) where {F, T, D}
     Es = SMatrix{D, D, T, D * D}(ntuple(Val(D * D)) do k
         i = (k - 1) % D + 1
         j = (k - 1) ÷ D + 1
         @inbounds T(i <= j ? E[i, j] : E[j, i])
     end)
-    res = inv_sym_block(Es, one(T), zero(SVector{D, T}))
+    res = inverter(Es, one(T), zero(SVector{D, T}), ws.F)
     res.success || return false
     z = res.invH * SVector{D, T}(ntuple(i -> @inbounds(T(b_e[i])), Val(D)))
     @inbounds for i in 1:D
@@ -715,7 +741,7 @@ end
     end
     return true
 end
-function solve_block!(ws::ReduceBlockWorkspace{T}, E, C, b_e, m::Int, d::Int) where T
+function solve_block!(::typeof(inv_sym_block), ws::ReduceBlockWorkspace{T}, E, C, b_e, m::Int, d::Int) where T
     F = view(ws.F, 1:d, 1:d)
     @inbounds for j in 1:d, i in 1:j
         F[i, j] = E[i, j]
@@ -733,6 +759,36 @@ function solve_block!(ws::ReduceBlockWorkspace{T}, E, C, b_e, m::Int, d::Int) wh
     end
     LinearAlgebra.LAPACK.potrs!('U', F, W)
     LinearAlgebra.LAPACK.potrs!('U', F, reshape(view(ws.z, 1:d), d, 1))
+    return true
+end
+
+# The same by the positive semi-definite fallback (psd_inverse.jl), with the block, its eigenvectors and its inverse side by
+# side in F
+function solve_block!(::typeof(inv_psd_damped), ws::ReduceBlockWorkspace{T}, E, C, b_e, m::Int, d::Int) where T
+    A = view(ws.F, 1:d, 1:d)
+    V = view(ws.F, 1:d, d + 1:2d)
+    Einv = view(ws.F, 1:d, 2d + 1:3d)
+    @inbounds for j in 1:d, i in 1:d
+        A[i, j] = T(i <= j ? E[i, j] : E[j, i])
+    end
+    psd_inverse!(A, V, d) || return false
+    @inbounds for j in 1:d, i in 1:d
+        Einv[i, j] = psd_inverse_entry(A, V, i, j, d)
+    end
+    @inbounds for j in 1:m, i in 1:d
+        acc = zero(T)
+        for k in 1:d
+            acc += Einv[i, k] * T(C[k, j])
+        end
+        ws.W[i, j] = acc
+    end
+    @inbounds for i in 1:d
+        acc = zero(T)
+        for k in 1:d
+            acc += Einv[i, k] * T(b_e[k])
+        end
+        ws.z[i] = acc
+    end
     return true
 end
 
@@ -756,7 +812,8 @@ end
 
 function reduce_block_kernel!(S::Matrix{T}, g_S, E, C, b_e, cols, ws::ReduceBlockWorkspace{T}, s_de::Union{StaticInt, Int}) where T
     m = length(cols)
-    solve_block!(ws, E, C, b_e, m, s_de) || return false
+    # A block that fails the Cholesky test is tried again by the positive semi-definite fallback (improvements.md item 42)
+    (solve_block!(inv_sym_block, ws, E, C, b_e, m, s_de) || solve_block!(inv_psd_damped, ws, E, C, b_e, m, s_de)) || return false
     Ct, W, z, runs = ws.Ct, ws.W, ws.z, ws.runs
     nruns = 0
     @inbounds for j in 1:m

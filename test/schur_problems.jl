@@ -91,14 +91,16 @@ end
     @test tw.E_inv_data !== ws.E_inv_data && tw.z_data !== ws.z_data && tw.failed_block !== ws.failed_block
 end
 
-@testset "Singular eliminated blocks are reported, kernels do not allocate (B11, M5)" begin
+@testset "Indefinite eliminated blocks are reported, kernels do not allocate (B11, M5)" begin
     for de in (1, 2, 6, 12)   # closed forms (1 and 2), generic static tier and dynamic tier
         rng = Random.Xoshiro(de)
         q = SchurTestProblem(rng, [6, 6], [de, de], [[1, 2], [1, 2]])
         H = dense_schur_hessian(q)
         eo = H.structure.eoffsets[2]
-        v = randn(rng, de)
-        H.E_data[eo:eo+de^2-1] .= de == 1 ? [0.0] : vec(v * v')   # rank 1 is singular only for de > 1
+        v, u = randn(rng, de), normalize(randn(rng, de))
+        # Indefinite (a singular, positive semi-definite block is inverted by the fallback of item 42: psd_inverse.jl),
+        # its least eigenvalue at least -1/10, so that the damping below repairs it
+        H.E_data[eo:eo+de^2-1] .= de == 1 ? [-0.1] : vec(v * v' - 0.1 * u * u')
         x, ok = schur_solve(H, q.b, ones(length(q.b)), 0.0)
         @test !ok
         ws = SchurReductionWorkspace{Float64}(H.structure, 1)

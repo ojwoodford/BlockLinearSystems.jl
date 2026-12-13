@@ -184,9 +184,10 @@ coupled retained columns, in the table above).
 
 ## Failure, threading, trial systems
 
-- `solve!` reports `NotPositiveDefinite` if an eliminated block is under-determined (fewer rows than its
-  dimension), rank deficient or zero without damping, or its table holds a `NaN` or `Inf`. Damping fixes the
-  first three.
+- An eliminated block that is under-determined (fewer rows than its dimension), rank deficient or zero without
+  damping is reduced by its pseudo-inverse, as the Schur systems reduce a singular block: the directions it does not
+  determine are dropped, and its step is the least-norm one. `solve!` reports `NotPositiveDefinite` only if a table
+  holds a `NaN` or `Inf`, or a block's damping is too small to tell from rounding.
 - Filling: the rows of different row blocks are disjoint, so threads that fill different row blocks never write
   the same memory. The elimination and back-substitution are threaded over chunks of eliminated blocks, the
   products and accumulations over tables or by retained-column ownership, as for the Schur kernels: threading

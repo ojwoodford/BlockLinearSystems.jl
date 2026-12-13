@@ -253,8 +253,8 @@ function qr_schur_solve!(ls::QRSchurLinearSystem, s::ReducedSym, cs::AbstractVec
     nr = jst.schur.nr
     lambda = max(ls.lambda, 0.0)
     sc = scaling_of(ls)
-    # A failed block (non-finite, or numerically singular, as an under-determined block is undamped) is reported
-    # as the Schur systems report a singular eliminated block
+    # A failed block (non-finite; a rank-deficient one is reduced by its pseudo-inverse) is reported as the Schur
+    # systems report an indefinite eliminated block
     reduce_qr!(ls.ws, J, view(sc, nr+1:length(sc)), lambda, cs) || return NotPositiveDefinite
     status = reduced_solve!(ls, ls.reduced, s, lambda, s_r)
     status == NotPositiveDefinite && return status

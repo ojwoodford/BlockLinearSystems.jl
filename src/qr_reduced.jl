@@ -23,11 +23,12 @@ end
 # in x_e's element type
 function qr_backsubstitute_group!(
     x_e::AbstractVector{TX}, x_r::AbstractVector, F::Vector{T}, Fr::Vector{Float64}, jst::SchurJacobianStructure,
-    ::Vector{Float64}, e_chunk::UnitRange{Int}, s_de::StaticInt{De}
+    ::Vector{Float64}, e_chunk::UnitRange{Int}, s_de::StaticInt{De}, pinv::Vector{Bool}, Fq::Vector{Float64}
 ) where {TX, T, De}
     st = jst.schur
     TA = promote_type(TX, T)
     @inbounds for e in e_chunk
+        pinv[e] && (qr_pinv_backsubstitute!(x_e, x_r, F, Fr, jst, Fq, e, De); continue)
         M = jst.table_nrows[e]
         C = jst.table_ncols[e]
         off = jst.raw_offsets[e]
@@ -57,10 +58,11 @@ end
 
 function qr_backsubstitute_group!(
     x_e::AbstractVector, x_r::AbstractVector, F::Vector{T}, Fr::Vector{Float64}, jst::SchurJacobianStructure,
-    tbuf::Vector{Float64}, e_chunk::UnitRange{Int}, de::Int
+    tbuf::Vector{Float64}, e_chunk::UnitRange{Int}, de::Int, pinv::Vector{Bool}, Fq::Vector{Float64}
 ) where T
     st = jst.schur
     @inbounds for e in e_chunk
+        pinv[e] && (qr_pinv_backsubstitute!(x_e, x_r, F, Fr, jst, Fq, e, de); continue)
         M = jst.table_nrows[e]
         C = jst.table_ncols[e]
         off = jst.raw_offsets[e]
@@ -92,6 +94,49 @@ function qr_backsubstitute_group!(
     return nothing
 end
 
+# The least-norm x_e of a block factored by `qr_table_pinv!`: its top rows K (orthogonal, zero below its rank) and
+# t = q - B x_r give x_e = Kᵀ diag(1 / ‖Kᵢ‖²) t, zero rows skipped
+@noinline function qr_pinv_backsubstitute!(x_e::AbstractVector, x_r::AbstractVector, F::Vector{T}, Fr::Vector{Float64},
+        jst::SchurJacobianStructure, t::Vector{Float64}, e::Int, de::Int) where T
+    st = jst.schur
+    @inbounds begin
+        M = jst.table_nrows[e]
+        off = jst.raw_offsets[e]
+        ce = jst.table_ncols[e] - de - 1
+        qb = jst.residual_offsets[e]
+        for i in 1:de
+            t[i] = Fr[qb + i - 1]
+        end
+        for u in jst.table_ptr[e]:jst.table_ptr[e + 1] - 1
+            r = jst.entry_retained[u]
+            ro = st.boffsets_r[r]
+            cb = off + (jst.entry_col[u] - 1) * M
+            for j in 1:Int(st.r_dims[r])
+                xj = x_r[ro + j - 1]
+                for i in 1:de
+                    t[i] -= F[cb + (j - 1) * M + i - 1] * xj
+                end
+            end
+        end
+        eo = st.boffsets_e[e]
+        for j in 1:de
+            x_e[eo + j - 1] = zero(eltype(x_e))
+        end
+        for i in 1:de
+            n2 = 0.0
+            for j in 1:de
+                n2 += abs2(Float64(F[off + (ce + j - 1) * M + i - 1]))
+            end
+            n2 > 0 || continue
+            w = t[i] / n2
+            for j in 1:de
+                x_e[eo + j - 1] += F[off + (ce + j - 1) * M + i - 1] * w
+            end
+        end
+    end
+    return nothing
+end
+
 # backsubstitute!(x_e, x_r, ws::QRReductionWorkspace)
 # Recover the eliminated variables `x_e = U⁻¹ (q - B x_r)` from the retained ones, per table.
 function backsubstitute!(x_e::AbstractVector, x_r::AbstractVector, ws::QRReductionWorkspace{T}) where T
@@ -102,7 +147,7 @@ function backsubstitute!(x_e::AbstractVector, x_r::AbstractVector, ws::QRReducti
         threaded = qr_threaded(jst, length(chunks))
         dispatch_dim(runblocksize(st.e_dims, g_idx)) do s_de
             foreach_index(length(chunks), threaded) do k
-                qr_backsubstitute_group!(x_e, x_r, ws.factored, ws.fres, jst, ws.scratch[k], chunks[k], s_de)
+                qr_backsubstitute_group!(x_e, x_r, ws.factored, ws.fres, jst, ws.scratch[k], chunks[k], s_de, ws.pinv, ws.pscratch64[k])
             end
         end
     end

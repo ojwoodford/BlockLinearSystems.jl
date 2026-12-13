@@ -394,6 +394,11 @@ qr_scratch_length(jst::SchurJacobianStructure) = (d = max_run_blocksize(jst.schu
 # Bytes of element data allocated by a `SchurBlockJacobian{T}` (and its `QRReductionWorkspace{T}`).
 function schur_jacobian_bytes(jst::SchurJacobianStructure, ::Type{T}=Float64; workspace::Bool=true) where T
     bytes = raw_length(jst) * sizeof(T) + residual_length(jst) * sizeof(Float64)
-    workspace && (bytes += raw_length(jst) * sizeof(T) + (residual_length(jst) + qr_nscratch(jst) * qr_scratch_length(jst)) * sizeof(Float64))
+    workspace && (bytes += raw_length(jst) * sizeof(T) + (residual_length(jst) + qr_nscratch(jst) * qr_scratch_length(jst)) * sizeof(Float64) +
+                           qr_nscratch(jst) * qr_pinv_scratch_bytes(jst, T) + jst.schur.neblocks)
     return bytes
 end
+# The scratch of `qr_table_pinv!` per chunk: d × (2d + 1) of T and d of Float64, d the largest eliminated block
+qr_pinv_scratch_bytes(jst::SchurJacobianStructure, ::Type{T}) where T =
+    (d = max_run_blocksize(jst.schur.e_dims; init=0); d * (2d + 1) * sizeof(T) + d * sizeof(Float64))
+
