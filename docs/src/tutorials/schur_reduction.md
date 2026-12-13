@@ -126,7 +126,7 @@ complement in the limit of zero damping, and the back-substitution the least-nor
 The solve reduces in two phases. Phase 1 factors every eliminated block, damped, and stores `E_e⁻¹`,
 `z_e = E_e⁻¹ b_e` and `W_er = E_e⁻¹ C_er`. Phase 2 accumulates `S = R - Σ_e C_eᵀ W_e` and `g` into the
 reduced system; the reduced system is solved by DampedLinearSolve (`linsolver = :auto` or `:cholesky`:
-Cholesky, falling back to Bunch–Kaufman; `:ldl`: Bunch–Kaufman, or LDLᵀ when sparse); then
+Cholesky, reporting `NotPositiveDefinite` if it fails; `:ldl`: Bunch–Kaufman, or LDLᵀ when sparse); then
 `x_e = E⁻¹(b_e - C x_r)` block by block.
 
 Phase 1 is parallel over chunks of eliminated blocks of one size (`nchunks` of the structure). Phase 2 splits the
