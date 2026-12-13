@@ -181,9 +181,12 @@ end
         @test reduce_block_qr!(ws, E, C, r, cols)
         reduced_factor!(R, q, ws)
         R64 = Float64.(R)
-        @test norm(R64' * R64 - S) <= tol * norm(C64)^2
-        @test norm(R64' * q - g) <= tol * norm(C64) * norm(r)
-        @test abs(norm(q)^2 - rss) <= tol * norm(r)^2
+        # The projection is only as accurate as the kept directions are conditioned
+        sv = filter(>(rtol * maximum(svdvals(E64); init = 0.0)), svdvals(E64))
+        tolk = tol * (isempty(sv) ? 1.0 : first(sv) / last(sv))
+        @test norm(R64' * R64 - S) <= tolk * norm(C64)^2
+        @test norm(R64' * q - g) <= tolk * norm(C64) * norm(r)
+        @test abs(norm(q)^2 - rss) <= tolk * norm(r)^2
     end
     # No rows at all: nothing to add
     zero!(ws)
