@@ -92,7 +92,7 @@ mul!(y, J, x, 2.0, 1.0)            # y = 2 J x + y
 ```
 
 The first product builds the system's product plan and stores it in the system (shared by its
-[`copy_structure`](@ref) copies); later products allocate nothing. With Polyester loaded, the products thread
+[`copy_structure`](@ref) copies); later products allocate nothing. The products thread
 over the system's `nchunks` chunks when more than one thread is available and the system stores at least `min_work`
 entries; both are keywords of the constructor:
 

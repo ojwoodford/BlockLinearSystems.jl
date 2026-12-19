@@ -1,7 +1,7 @@
 module DampedLinearSolveSchurTests
 
 using Test, Random, LinearAlgebra, SparseArrays, StaticArrays, Static
-using DampedLinearSolve, BlockLinearSystems, Polyester   # Polyester: BlockLinearSystems' threaded kernels
+using DampedLinearSolve, BlockLinearSystems
 using BlockLinearSystems: build_r_to_s_map, retained_block_pairs, reduce_schur_dense!, reduce_schur_sparse!, backsubstitute!   # internal: the kernels, withdrawn from the exports by EL6
 using DampedLinearSolve: check_linear_system
 include("fixtures/load.jl")
@@ -205,7 +205,6 @@ schur_quadform_allocations(H, v) = @allocated DampedLinearSolve.quadform(H, v)
 end
 
 @testset "Schur solve is serial and allocation free for small problems; threading matches (B11)" begin
-    @test Base.get_extension(BlockLinearSystems, :PolyesterExt) !== nothing
     p = standard_problem()
     n = length(p.b)
     x_ref = reference_solve(p, 0.4, ones(n))

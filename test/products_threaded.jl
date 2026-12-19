@@ -1,7 +1,6 @@
 using Test, Random, LinearAlgebra
 using BlockLinearSystems
 using BlockLinearSystems: use_threads, gram_diagonal_blocks!   # internal names
-using Polyester   # the products thread only with Polyester loaded
 include("fixtures/load.jl")
 using Main.ProductFixtures, Main.AllocFixtures
 

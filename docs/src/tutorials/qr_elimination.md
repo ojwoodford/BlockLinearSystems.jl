@@ -191,7 +191,7 @@ coupled retained columns, in the table above).
 - Filling: the rows of different row blocks are disjoint, so threads that fill different row blocks never write
   the same memory. The elimination and back-substitution are threaded over chunks of eliminated blocks, the
   products and accumulations over tables or by retained-column ownership, as for the Schur kernels: threading
-  needs Polyester loaded (without it everything runs serially), and nothing allocates, serial or threaded, except
+  needs more than one thread, and nothing allocates, serial or threaded, except
   a threaded call on Julia 1.10 (see [Threading](@ref)).
 - [`copy_structure`](@ref) gives a zeroed copy of the tables; DampedLinearSolve's `copy_structure` of the linear
   system gives a trial system with its own factored tables.

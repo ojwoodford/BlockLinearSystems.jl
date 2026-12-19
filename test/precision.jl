@@ -1,7 +1,7 @@
 module PrecisionTests
 
 using Test, Random, LinearAlgebra, SparseArrays, StaticArrays, Static
-using DampedLinearSolve, BlockLinearSystems, Polyester, Krylov
+using DampedLinearSolve, BlockLinearSystems, Krylov
 include("fixtures/load.jl")
 using Main.SchurFixtures
 

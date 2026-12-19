@@ -15,7 +15,7 @@ block. [`SchurJacobianStructure`](@ref) is the Jacobian-path counterpart, descri
   or the retained blocks' columns). `nchunks = 1` runs every kernel serially.
 - `min_work`: the work below which the kernels run serially even with `nchunks > 1`, in the kernels' measure of
   work (coupling blocks on this path, table entries on the Jacobian path). The default, 4096, is a starting value,
-  not measured. Threading also needs Polyester loaded and more than one thread (see [Threading](@ref)).
+  not measured. Threading also needs more than one thread (see [Threading](@ref)).
 
 `blocksizes`, `rowblocks` and `eliminated` are in the caller's numbering. Every other function takes and returns
 the *layout numbering*: retained blocks first, then eliminated ones. [`blockorder`](@ref)`(st)[p]` is the caller's

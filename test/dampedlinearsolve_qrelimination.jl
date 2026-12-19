@@ -6,7 +6,6 @@ module DampedLinearSolveQREliminationTests
 
 using DampedLinearSolve, BlockLinearSystems, Krylov, SparseArrays, LinearAlgebra, Static, Random, Test
 using BlockLinearSystems: reduced_jacobian!   # internal: the kernels, withdrawn from the exports by EL6
-using Polyester   # BlockLinearSystems' kernels thread only with Polyester loaded
 using DampedLinearSolve: dampen!, zero!, Success, NotPositiveDefinite, check_linear_system
 using DampedLinearSolve: getA, getb, getx, solve!
 const SOO = DampedLinearSolve   # the contract the systems implement
@@ -301,7 +300,7 @@ lp1_bytes(ls, lambda, scaling) = (lp1_solve!(ls, lambda, scaling); @allocated lp
     end
 end
 
-# The precompile workload (src/precompile.jl), which the package and its Polyester extension run while they are
+# The precompile workload (src/precompile.jl), which the package runs while it is
 # precompiled: it runs
 @testset "precompile workload" begin
     @test isnothing(BlockLinearSystems.precompile_workload())
