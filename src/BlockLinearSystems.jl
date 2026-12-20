@@ -9,6 +9,7 @@ import DampedLinearSolve: AbstractLinearSystem, solve!, dampen!, sharex, getA, g
 import LDLFactorizations
 import LDLFactorizations: ldl_analyze, ldl_factorize!, factorized
 using PrecompileTools: @compile_workload
+import Polyester
 
 # Public API: exported, documented and listed in docs/src/api.md (test/exports.jl enforces this list).
 # Everything else is internal: not exported, not in the API reference.

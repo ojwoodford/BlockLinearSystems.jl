@@ -149,6 +149,9 @@ function SparseSchurLinearSystem(
     else
         S = copy(pattern.S_sparse)
     end
+    # S's type asserted: a `pattern` passed in is a NamedTuple of any type, and an S inferred as `Any` made every call
+    # below on it a dynamic one, invalidated whenever a package (ChainRulesCore) adds a method to `Symmetric`
+    S = S::SparseMatrixCSC{T}
     Ti = eltype(pattern.block_rowval)
 
     # 2. Map R to S

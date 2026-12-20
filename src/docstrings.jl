@@ -16,8 +16,8 @@ The block sparsity pattern is provided transposed (`sparsitytransposed` has size
 - `min_work`: the number of stored entries (`length(data)`) below which the products run serially even with
   `nchunks > 1`. The default, 3600, was measured on Jacobian-shaped systems (4 threads against 1).
 
-`nchunks < 1` or `min_work < 0` is an `ArgumentError`. The products thread through Polyester, a weak dependency, as
-the elimination's kernels do.
+`nchunks < 1` or `min_work < 0` is an `ArgumentError`. The products thread through Polyester, as the elimination's
+kernels do.
 
 # Fields
 - `data::Vector{T}`: Contiguous storage for all non-zero block entries.
@@ -56,7 +56,7 @@ Each block product is computed in `promote_type(T, eltype(x))` and stored in `y`
 has been made: that product builds the product plan of the structure (`A x` and `Aᵀ u` share it; the first `Aᵀ u`
 in each compute type adds its work to it), which is stored in `A` and shared by its [`copy_structure`](@ref) copies;
 make it from one task. The products thread
-through Polyester (a weak dependency) over the system's `nchunks` chunks, when Polyester is loaded, more than one
+through Polyester over the system's `nchunks` chunks, when more than one
 thread is available and `A` stores at least `min_work` entries (see [`SparseBlockLinearSystem`](@ref)).
 
 `A'` and `transpose(A)` give the products with `Aᵀ`. With `size`, `eltype` and these, `A` is the operator an
@@ -840,7 +840,7 @@ for the Schur reduction. Free tables are copied, not checked.
 
 Statically sized in the eliminated dimension (unrolled over the columns) up to
 `BlockLinearSystems.D_STATIC`, dynamic above, over the runs of the structure's `e_dims` and their `chunks`.
-Threaded over the chunks of eliminated blocks when Polyester is loaded and the structure's work is at least its
+Threaded over the chunks of eliminated blocks when more than one thread is available and the structure's work is at least its
 `min_work`, serial otherwise; tables are independent, so there is no
 merge step. The raw tables are untouched, so calling it again with another `lambda` re-factors from them.
 It allocates nothing, serial or threaded (on Julia 1.10, a threaded call allocates a few hundred
@@ -1076,8 +1076,7 @@ struct, a closure) into a flat tuple of leaves: each isbits field stays as it is
 reference (a mutable object such as an `Array`, or a field of abstract type) becomes its address.
 
 The addresses do not keep their objects alive: keep `x` alive with `GC.@preserve x` for as long as the
-loop runs. The methods come from the Polyester package extension, so `threadargs` has none unless
-Polyester is loaded.
+loop runs.
 
 ```jldoctest
 julia> using BlockLinearSystems, Polyester
@@ -1110,7 +1109,7 @@ threadargs
 
 Rebuild, inside a `Polyester.@batch` loop, the value `x` that [`threadargs`](@ref) turned into `args`;
 the result has the type of `x`. Bind the result to a local variable before using it (calling it directly
-as `fromthreadargs(args)(i)` made Polyester fail to compile the loop on Julia 1.13). Needs Polyester
-loaded, as `threadargs` does, and may move to Polyester with it.
+as `fromthreadargs(args)(i)` made Polyester fail to compile the loop on Julia 1.13). It may move to
+Polyester with `threadargs`.
 """
 fromthreadargs

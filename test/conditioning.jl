@@ -5,7 +5,7 @@ module ConditioningTests
 # DampedLinearSolve's scale (decision 13, SP-D9's recomputation) and an internal switch.
 
 using Test, Random, LinearAlgebra, SparseArrays, Static
-using DampedLinearSolve, BlockLinearSystems, Polyester, Krylov
+using DampedLinearSolve, BlockLinearSystems, Krylov
 using DampedLinearSolve: Success, NotPositiveDefinite
 include("fixtures/load.jl")
 using Main.SchurFixtures, Main.QRFixtures

@@ -1,7 +1,5 @@
 # Precompile workload (improvements.md item 3): the Schur-eliminated Hessian systems (dense and sparse reduced) and the
 # QR-eliminated Jacobian systems, laid out, filled through the public API and solved once, on small fixed data, in Float64.
-# Plain functions, because the workload is run twice: here, for a session without Polyester, and by PolyesterExt, whose
-# threaded method of `batch_foreach` replaces the serial one in everything compiled here.
 const PRECOMPILE_SIZES = [6, 6, 3, 3, 3]
 const PRECOMPILE_ROWBLOCKS = [[3, 1, 2], [4, 1, 2], [5, 2]]
 const PRECOMPILE_ELIMINATED = [false, false, true, true, true]
