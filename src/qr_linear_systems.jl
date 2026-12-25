@@ -134,7 +134,7 @@ function reduced_system(J::SchurBlockJacobian{T, SparseMatrixCSC{T, Int}}, ws, s
     # CHOLMOD only where it offers T (for :ldl it is never used)
     usechol = s isa StaticSymbol{:cholesky} && reduced_cholmod(T)
     S_chol = usechol ? SparseArrays.CHOLMOD.Sparse(Symmetric(S, :U)) : nothing
-    S_factor = usechol ? SparseArrays.CHOLMOD.analyze(S_chol) : nothing
+    S_factor = usechol ? analyzecholesky(S_chol) : nothing
     S_factor_ldl = ldl_analyze(Symmetric(S, :U))
     nr = jst.schur.nr
     return SparseNormalReduced(S, zeros(nr), zeros(T, nr), zeros(T, nr), pattern, collect(Int, pattern.diag_inds), S_chol, S_factor, S_factor_ldl)
