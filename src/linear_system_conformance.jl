@@ -152,10 +152,10 @@ function DampedLinearSolve.conformance_fill!(A::SchurJacobianHessian, M::Abstrac
     end
     return A
 end
+# The residual r with Jᵀr = b
 function DampedLinearSolve.conformance_fillb!(ls::QRSchurLinearSystem, b::AbstractVector)
     J = ls.A.J
     Jd = dense_jacobian(J)
-    ls.b .= b
     r = all(isfinite, Jd) ? transpose(Jd) \ b : fill(NaN, size(Jd, 1))
     jst = J.structure
     row0 = 0

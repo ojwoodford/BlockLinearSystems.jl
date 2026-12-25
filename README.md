@@ -129,10 +129,8 @@ for (e, rs) in coupled, r in rs
 end
 
 ls = makehessiansystem(H, :auto)
-getb(ls) .= ones(n)                             # the right-hand side, in layout order
-dampen!(ls, 0.1, ones(n))                       # damping lambda * diag(scaling)
-solve!(ls, :auto)                               # Success; NotPositiveDefinite if a block is singular
-x = getx(ls)                                    # [x_r; x_e], in layout order
+b, x = ones(n), zeros(n)                        # the right-hand side and the solution [x_r; x_e], in layout order
+solve!(x, ls, b, :auto, 0.1, ones(n))           # damping lambda * diag(scaling); Success, or NotPositiveDefinite if a block is singular
 ```
 
 A `SparseBlockLinearSystem` retained part (`SchurBlockHessian{Float64, SparseBlockLinearSystem{Float64}}(st)`) gives
@@ -167,11 +165,11 @@ end
 n = sum(sizes)
 
 ls = makejacobiansystem(J, n, :qr)              # QR of the reduced Jacobian; or :cholesky, :ldl, :lsmr (with Krylov)
-DampedLinearSolve.gradient!(getb(ls), getA(ls)) # b = Jᵀr
+b, x = zeros(n), zeros(n)
+gradient!(b, getA(ls))                          # b = Jᵀr
 markstale!(getA(ls))                            # the tables are new
-dampen!(ls, 0.1, ones(n))
-solve!(ls, :qr)
-x_r, x_e = getx(ls)[1:sum(sizes[1:nretained(jst)])], getx(ls)[sum(sizes[1:nretained(jst)])+1:end]
+solve!(x, ls, b, :qr, 0.1, ones(n))
+x_r, x_e = x[1:sum(sizes[1:nretained(jst)])], x[sum(sizes[1:nretained(jst)])+1:end]
 ```
 
 **Memory caveat:** each table is dense in every retained block coupled to its eliminated block, so its size

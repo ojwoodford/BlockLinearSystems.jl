@@ -18,3 +18,11 @@ function is_indefinite(F::LDLFactorizations.LDLFactorization, rtol::Float64=inde
     end
     return minpivot < -rtol * maxabs
 end
+
+# The lengths of a solve's vectors
+function checklengths(n::Int, x, b, scaling)
+    length(x) == length(b) == n && (isnothing(scaling) || length(scaling) == n) || lengthmismatch(n, x, b, scaling)
+    return nothing
+end
+@noinline lengthmismatch(n, x, b, scaling) = throw(DimensionMismatch("The system has $n variables, but x has length $(length(x)), b $(length(b))" *
+    (isnothing(scaling) ? "." : " and the scaling $(length(scaling)).")))

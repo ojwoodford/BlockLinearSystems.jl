@@ -1,7 +1,7 @@
 # Solving with DampedLinearSolve.jl
 
 [DampedLinearSolve.jl](https://github.com/ojwoodford/DampedLinearSolve.jl) defines the linear-system
-contract a second-order optimizer uses: build a system from a prototype, fill it, damp it, solve it,
+contract a second-order optimizer uses: build a system from a prototype, fill it, solve it with a damping,
 and query it (see its documentation, "The linear-system contract"). It is a dependency of this package,
 which implements that contract for its eliminated systems, so that any optimizer written against the
 contract (SecondOrderOptimization.jl, for one) runs on them unchanged; nothing else has to be loaded.
@@ -54,7 +54,7 @@ prototype first, and `structurekey` identifies its structure for a cache.
 
 ## How a solve goes
 
-Each solve applies the recorded damping `λ·Diagonal(s)` during the reduction (to `R` and to each
+Each solve applies the damping it is given, `λ·Diagonal(s)`, during the reduction (to `R` and to each
 eliminated block, so that the eliminated blocks are inverted damped), reduces to the retained
 variables, solves the reduced system, and back-substitutes for the eliminated ones. The reduced
 system is itself a DampedLinearSolve system wherever a standard one holds it exactly:
@@ -62,7 +62,7 @@ system is itself a DampedLinearSolve system wherever a standard one holds it exa
 - a dense reduced matrix `S`, or dense reduced normal equations, is an undamped dense system;
 - the dense reduced least-squares problem `[J̃; √(λ s_r)] x_r ≈ [r̃; 0]` is an undamped dense Jacobian
   system, so its single Householder QR is of the whole augmented matrix;
-- the sparse reduced Jacobian is a sparse Jacobian system, damped by `λ s_r`, solved by SPQR with its
+- the sparse reduced Jacobian is a sparse Jacobian system, solved with the damping `λ s_r` by SPQR with its
   symbolic analysis done once;
 - LSMR on the reduced Jacobian (with Krylov.jl loaded) is a matrix-free reduced system of this
   package's Krylov extension, `KrylovExt`: `J̃` is applied through the factored tables and never formed.
@@ -80,9 +80,9 @@ using BlockLinearSystems, DampedLinearSolve
 st = SchurStructure(blocksizes, rowblocks; eliminated)   # the layout, from a description
 H = SchurBlockHessian{Float64, Matrix{Float64}}(st)      # dense retained part
 ls = makehessiansystem(H, :auto)
-# fill getA(ls) (the SchurBlockHessian, with addblock!) and getb(ls), in layout order, then
-dampen!(ls, 1e-3)
-solve!(ls, :auto)        # Success; getx(ls) holds the solution, in layout order
+# fill getA(ls) (the SchurBlockHessian, with addblock!) and the right-hand side b, in layout order, then
+x = zerovector(ls)
+solve!(x, ls, b, :auto, 1e-3)   # Success; x holds the solution, in layout order
 ```
 
 ## Conformance

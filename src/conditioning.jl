@@ -44,7 +44,7 @@ Base.@propagate_inbounds Base.getindex(::UnitScale, ::Int) = 1.0
 # The conditioning state of one fill: the scale `s` over all n variables, the diagonal it was computed from (`d`, as
 # filled), whether it must be computed at the next solve (`stale`: set by `zero!`, and on the Jacobian side by
 # `markstale!`), and the number of recomputations at a later damping (`nrescale`, for tests). `on` is the internal
-# switch. A `copy_structure` copy has its own; a `sharex` form shares it, as it shares H or J.
+# switch. A `copy_structure` copy has its own.
 mutable struct EliminationConditioning
     const s::Vector{Float64}
     const d::Vector{Float64}

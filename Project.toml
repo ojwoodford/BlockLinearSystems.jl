@@ -1,6 +1,6 @@
 name = "BlockLinearSystems"
 uuid = "a7d4e89f-9c3b-4d0e-8f5a-5b8c7d1e4f28"
-version = "0.3.10"
+version = "0.4.0"
 authors = ["Oliver Woodford"]
 
 [deps]
@@ -23,7 +23,7 @@ KrylovExt = "Krylov"
 
 [compat]
 Aqua = "0.8"
-DampedLinearSolve = "0.1.1, 0.2"
+DampedLinearSolve = "0.3"
 HybridArrays = "0.4"
 Krylov = "0.10"
 LDLFactorizations = "0.10"

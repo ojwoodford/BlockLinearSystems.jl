@@ -3,7 +3,7 @@ module PrecisionTests
 using Test, Random, LinearAlgebra, SparseArrays, StaticArrays, Static
 using DampedLinearSolve, BlockLinearSystems, Krylov
 include("fixtures/load.jl")
-using Main.SchurFixtures
+using Main.SchurFixtures, Main.SystemFixtures
 
 # The Schur-complement systems of a SchurBlockHessian{Float32} (single-precision.md, SP-B1): the Hessian, its
 # reduction and the reduced factorization in Float32; b, x, the damping and every query in Float64. Solutions are
@@ -29,19 +29,19 @@ pr_solvers(kind) = kind === :dense || PR_CHOLMOD32 ? (:auto, :cholesky, :ldl) : 
     for kind in (:dense, :sparse), s in pr_solvers(kind)
         @testset "$kind, :$s" begin
             H = pr_hessian(kind, p)
-            ls = makehessiansystem(H, s)
+            ls = Problem(makehessiansystem(H, s))
             @test systemeltype(ls) === Float32
-            @test eltype(getb(ls)) === Float64 && eltype(getx(ls)) === Float64 && ls.lambda isa Float64 && eltype(ls.scaling) === Float64
+            @test zerovector(ls.ls) isa Vector{Float64}
             @test eltype(ls.S) === Float32 && eltype(ls.workspace.E_inv_data) === Float32 && eltype(ls.workspace.W_data) === Float32
             @test eltype(ls.workspace.z_data) === Float64 && eltype(ls.g_S) === Float64
             kind === :dense && @test systemeltype(ls.red) === Float32
-            getb(ls) .= p.b
+            ls.b .= p.b
             H64 = Float64.(DampedLinearSolve.conformance_matrix(H))   # the stored Float32 matrix
             for (λ, sc) in ((0.0, nothing), (0.3, nothing), (0.3, abs.(diag(p.H))))
-                dampen!(ls, λ, sc)
+                damp!(ls, λ, sc)
                 @test solve!(ls, s) == Success
                 ref = reference_solve(p, λ, isnothing(sc) ? ones(n) : sc)
-                @test norm(getx(ls) - ref) / norm(ref) <= pr_tol(p.H + λ * (isnothing(sc) ? I : Diagonal(sc)))
+                @test norm(ls.x - ref) / norm(ref) <= pr_tol(p.H + λ * (isnothing(sc) ? I : Diagonal(sc)))
             end
             @test max_diag(ls) isa Float64 && max_diag(ls) == maximum(abs, diag(H64))
             v = [cos(0.3 * i) for i in 1:n]
@@ -52,10 +52,10 @@ pr_solvers(kind) = kind === :dense || PR_CHOLMOD32 ? (:auto, :cholesky, :ldl) : 
             @test DampedLinearSolve.quadratic_model_change(ls, v) isa Float64
             # Nothing allocates, but inside CHOLMOD (rules.md 21: 9824 bytes per solve in Float32, 13024 in Float64,
             # measured on Julia 1.13), which the sparse :auto and :cholesky use
-            dampen!(ls, 0.3)
+            damp!(ls, 0.3)
             (kind === :dense || s === :ldl) && @test pr_allocs(ls, static(s)) == 0
             t = DampedLinearSolve.copy_structure(ls)
-            @test t isa typeof(ls) && systemeltype(t) === Float32 && getx(t) === getx(ls)
+            @test t isa typeof(ls) && systemeltype(t) === Float32
         end
     end
     # The checks: element type, and decision 10 for the sparse reduced system
@@ -92,19 +92,19 @@ pr_jsolvers(::Type{SparseMatrixCSC{Float32, Int}}) = PR_CHOLMOD32 ? (:cholesky, 
             J = to32(p.J, R)
             n = size(p.Jf, 2)
             J64 = Float64.(Float32.(p.Jf))   # the stored Float32 Jacobian
-            ls = makejacobiansystem(J, n, s)
+            ls = Problem(makejacobiansystem(J, n, s))
             @test systemeltype(ls) === Float32
             @test eltype(getA(ls).J.data) === Float32 && eltype(getA(ls).J.r) === Float64 && eltype(ls.ws.factored) === Float32 && eltype(ls.ws.fres) === Float64
-            @test eltype(getb(ls)) === Float64 && eltype(getx(ls)) === Float64
-            gradient!(getb(ls), getA(ls)); markstale!(getA(ls))
-            @test getb(ls) ≈ J64' * Float64.(p.rf) rtol = 1e-13   # accumulated in Float64 from the Float32 J and the Float64 r
+            @test zerovector(ls.ls) isa Vector{Float64}
+            gradient!(ls.b, getA(ls)); markstale!(getA(ls))
+            @test ls.b ≈ J64' * Float64.(p.rf) rtol = 1e-13   # accumulated in Float64 from the Float32 J and the Float64 r
             for (λ, sc) in ((0.0, nothing), (0.3, nothing), (0.3, vec(sum(abs2, J64; dims = 1))))
-                isnothing(sc) ? dampen!(ls, λ) : dampen!(ls, λ, sc)
+                isnothing(sc) ? damp!(ls, λ) : damp!(ls, λ, sc)
                 @test solve!(ls, s) in (Success, Indefinite)
                 Ad = J64' * J64 + λ * (isnothing(sc) ? I : Diagonal(sc))
-                ref = Ad \ getb(ls)
+                ref = Ad \ ls.b
                 # LSMR (SP-B3, in Float32) stops at its tolerance √eps(Float32), relative to the problem's size
-                @test norm(getx(ls) - ref) / norm(ref) <= (s === :lsmr ? sqrt(eps(Float32)) * cond(Ad) : 16 * n * eps(Float32) * cond(Ad))
+                @test norm(ls.x - ref) / norm(ref) <= (s === :lsmr ? sqrt(eps(Float32)) * cond(Ad) : 16 * n * eps(Float32) * cond(Ad))
             end
             @test max_diag(ls) isa Float64 && isapprox(max_diag(ls), maximum(vec(sum(abs2, J64; dims = 1))); rtol = 1e-14)
             d = zeros(n); getdiag!(d, ls)
@@ -114,21 +114,21 @@ pr_jsolvers(::Type{SparseMatrixCSC{Float32, Int}}) = PR_CHOLMOD32 ? (:cholesky, 
             @test dampingfloor(ls) == (s in (:cholesky, :ldl) ? Float64(eps(Float32)) : Float64(eps(Float32))^2)
             s === :lsmr && @test eltype(ls.reduced.kws.x) === Float32 && eltype(ls.reduced.D) === Float32   # SP-B3: Krylov in T
             # Nothing allocates on the dense routes (CHOLMOD and LDLFactorizations allocate inside the library, as in Float64)
-            dampen!(ls, 0.3)
+            damp!(ls, 0.3)
             R <: Matrix && @test pr_allocs(ls, static(s)) == 0
             t = DampedLinearSolve.copy_structure(ls)
-            @test t isa typeof(ls) && systemeltype(t) === Float32 && getx(t) === getx(ls)
+            @test t isa typeof(ls) && systemeltype(t) === Float32
             # SP-B6: the residual goes through the elimination and the reduced solve as computed, not rounded to Float32:
             # r and the same r rounded to Float32 give different steps (before SP-B6 they were identical, r being
             # narrowed into the factored tables). LSMR's right-hand side is narrowed (decision 14), so not for it.
             if s !== :lsmr
                 Jn = to32(p.J, R); Jn.r .= Float64.(Float32.(Jn.r))
-                ln = makejacobiansystem(Jn, n, s)
-                gradient!(getb(ln), getA(ln)); markstale!(getA(ln))
+                ln = Problem(makejacobiansystem(Jn, n, s))
+                gradient!(ln.b, getA(ln)); markstale!(getA(ln))
                 for λ in (0.0, 0.3)
-                    dampen!(ls, λ); dampen!(ln, λ)
+                    damp!(ls, λ); damp!(ln, λ)
                     @test solve!(ls, s) in (Success, Indefinite) && solve!(ln, s) in (Success, Indefinite)
-                    @test getA(ls).J.r != getA(ln).J.r && getx(ls) != getx(ln)
+                    @test getA(ls).J.r != getA(ln).J.r && ls.x != ln.x
                 end
             end
         end

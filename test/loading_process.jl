@@ -35,10 +35,9 @@ end
 lambda = 0.1
 x_ref = (Jd' * Jd + lambda * I) \ (Jd' * rd)
 ls = DLS.makejacobiansystem(J, n, :auto)
-DLS.getb(ls) .= Jd' * rd
-DLS.dampen!(ls, lambda, ones(n))
-DLS.solve!(ls, :auto) == DLS.Success || error("Jacobian path: solve failed")
-norm(DLS.getx(ls) - x_ref) <= 1e-10 * norm(x_ref) || error("Jacobian path: wrong solution")
+x = zeros(n)
+DLS.solve!(x, ls, Jd' * rd, :auto, lambda, ones(n)) == DLS.Success || error("Jacobian path: solve failed")
+norm(x - x_ref) <= 1e-10 * norm(x_ref) || error("Jacobian path: wrong solution")
 # The Hessian path, on the same problem: H = JᵀJ added block by block
 H = SchurBlockHessian{Float64, Matrix{Float64}}(st)
 A = Jd' * Jd
@@ -51,10 +50,8 @@ for i in 1:nblocks(st), j in 1:i
     addblock!(H, i, j, A, rg(i), rg(j))
 end
 lh = DLS.makehessiansystem(H, :auto)
-DLS.getb(lh) .= Jd' * rd
-DLS.dampen!(lh, lambda, ones(n))
-DLS.solve!(lh, :auto) == DLS.Success || error("Hessian path: solve failed")
-norm(DLS.getx(lh) - x_ref) <= 1e-10 * norm(x_ref) || error("Hessian path: wrong solution")
+DLS.solve!(x, lh, Jd' * rd, :auto, lambda, ones(n)) == DLS.Success || error("Hessian path: solve failed")
+norm(x - x_ref) <= 1e-10 * norm(x_ref) || error("Hessian path: wrong solution")
 @eval using Krylov
 Base.get_extension(BlockLinearSystems, :KrylovExt) === nothing && error("KrylovExt not loaded with Krylov")
 print("ok")

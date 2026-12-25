@@ -80,7 +80,7 @@ DampedLinearSolve.gradient!(g::AbstractVector, A::SchurJacobianHessian) = BlockL
 #   DenseQRReduced: min ‖[J̃; √(λ s_r)] x_r − [r̃; 0]‖ as an undamped dense Jacobian system of m̃ + n_r rows, so that its one
 #     Householder QR is of the whole augmented matrix (the damping changes J̃, so nothing is kept between solves);
 #   DenseNormalReduced: S = J̃ᵀJ̃ + λ diag(s_r) (upper triangle) as an undamped dense system;
-#   SparseQRReduced: J̃ (fixed pattern) and r̃ as a sparse Jacobian system damped by λ s_r (SPQR, analysed once);
+#   SparseQRReduced: J̃ (fixed pattern) and r̃ as a sparse Jacobian system, solved with the damping λ s_r (SPQR, analysed once);
 #   SparseNormalReduced: S (upper triangle) solved here, as the sparse Schur system is (see `sparse_reduced_solve!`);
 #   :lsmr: the system the Krylov extension (KrylovExt) builds for a QRReductionWorkspace (matrix-free LSMR on J̃).
 struct DenseQRReduced{S}
@@ -88,6 +88,7 @@ struct DenseQRReduced{S}
 end
 struct DenseNormalReduced{S}
     sys::S
+    g::Vector{Float64}         # J̃ᵀr̃
 end
 struct SparseQRReduced{S}
     sys::S
@@ -114,12 +115,11 @@ function reduced_system(J::SchurBlockJacobian{T, Matrix{T}}, ws, ::Union{StaticS
     jst = J.structure
     nr, mt = jst.schur.nr, reduced_nrows(jst)
     sys = DampedLinearSolve.makejacobiansystem(zeros(T, mt + nr, nr), nr, static(:qr))
-    dampen!(sys, 0.0)
     return DenseQRReduced(sys)
 end
 function reduced_system(J::SchurBlockJacobian{T, Matrix{T}}, ws, ::Union{StaticSymbol{:cholesky}, StaticSymbol{:ldl}}) where T
     sys = makehessiansystem(zeros(T, J.structure.schur.nr, J.structure.schur.nr), static(:ldl))   # holds the Bunch-Kaufman workspace
-    return DenseNormalReduced(sys)
+    return DenseNormalReduced(sys, zeros(J.structure.schur.nr))
 end
 # QR whatever the storage: `:auto` is QR of J̃ for a sparse RType too (decided 2026-11-15, TP6)
 function reduced_system(J::SchurBlockJacobian{Float64, SparseMatrixCSC{Float64, Int}}, ws, ::Union{StaticSymbol{:auto}, StaticSymbol{:qr}})
@@ -170,19 +170,15 @@ The linear system of a [`JacobianObjective`](@ref) with a `SchurBlockJacobian` p
 `(JᵀJ + λD) x = Jᵀr` solved by QR elimination of the eliminated blocks and a solve of the reduced problem in the
 retained variables. Nothing allocates after construction.
 """
-mutable struct QRSchurLinearSystem{T, RType, R} <: AbstractLinearSystem
-    const A::SchurJacobianHessian{T, RType}
-    const b::Vector{Float64}           # Jᵀr
-    const x::Vector{Float64}
-    const ws::QRReductionWorkspace{T}
-    const reduced::R                   # the reduced system
-    const linsolver::Symbol            # the solver the reduced system was built for
-    const unit::Vector{Float64}        # ones: the scaling of uniform damping
-    const xr::Vector{Float64}          # x_r, n_r
-    const xe::Vector{Float64}          # x_e
-    const sr::Vector{Float64}          # s_r, the retained part of the scaling, for a reduced system that is damped
-    lambda::Float64
-    scaling::Union{Nothing, Vector{Float64}}
+struct QRSchurLinearSystem{T, RType, R} <: AbstractLinearSystem
+    A::SchurJacobianHessian{T, RType}
+    ws::QRReductionWorkspace{T}
+    reduced::R                   # the reduced system
+    linsolver::Symbol            # the solver the reduced system was built for
+    unit::Vector{Float64}        # ones: the scaling of uniform damping
+    xr::Vector{Float64}          # x_r, n_r
+    xe::Vector{Float64}          # x_e
+    sr::Vector{Float64}          # s_r, the retained part of the scaling, for a reduced system that is damped
 end
 # Conditioned before the elimination (conditioning.jl) but with LSMR; `condition = false` is the internal switch, for tests
 function QRSchurLinearSystem(J::SchurBlockJacobian, linsolver; condition::Bool = true)
@@ -190,8 +186,8 @@ function QRSchurLinearSystem(J::SchurBlockJacobian, linsolver; condition::Bool =
     nr = J.structure.schur.nr
     ws = QRReductionWorkspace(J)
     on = condition && linsolver_symbol(linsolver) !== :lsmr
-    return QRSchurLinearSystem(SchurJacobianHessian(J, on), zeros(n), zeros(n), ws, reduced_system(J, ws, linsolver),
-                               linsolver_symbol(linsolver), ones(n), zeros(nr), zeros(n - nr), zeros(nr), 0.0, nothing)
+    return QRSchurLinearSystem(SchurJacobianHessian(J, on), ws, reduced_system(J, ws, linsolver),
+                               linsolver_symbol(linsolver), ones(n), zeros(nr), zeros(n - nr), zeros(nr))
 end
 DampedLinearSolve.isfinitesystem(ls::QRSchurLinearSystem) = all(isfinite, ls.A.J.data) && all(isfinite, ls.A.J.r)
 
@@ -201,17 +197,18 @@ function DampedLinearSolve.makejacobiansystem(J::SchurBlockJacobian, n, linsolve
     return QRSchurLinearSystem(J, linsolver)
 end
 DampedLinearSolve.systemeltype(::QRSchurLinearSystem{T}) where T = T
+DampedLinearSolve.getA(ls::QRSchurLinearSystem) = ls.A
+DampedLinearSolve.zerovector(ls::QRSchurLinearSystem) = zeros(length(ls.unit))
 
 # A new linearization is a new fill of the dense normal-equation reduced system too: its conditioning scale is reset as
 # for the dense Schur system (the QR reduced systems are marked stale by every solve)
 function DampedLinearSolve.zero!(ls::QRSchurLinearSystem)
-    fill!(ls.b, 0.0)
     DampedLinearSolve.markstale!(ls.A)
     ls.reduced isa DenseNormalReduced && DampedLinearSolve.zero!(ls.reduced.sys)
     return ls
 end
 
-# The trial system: its own tables (with the same entries), factored tables and gradient; the reduced system and the
+# The trial system: its own tables (with the same entries) and factored tables; the reduced system and the
 # scratch are shared, since only one of the two is solved at a time and every solve refills the reduced system. LSMR's
 # reduced system reads J̃ from its own reduction workspace, so the trial system has its own.
 function DampedLinearSolve.copy_structure(ls::QRSchurLinearSystem{T, RType}) where {T, RType}
@@ -219,10 +216,8 @@ function DampedLinearSolve.copy_structure(ls::QRSchurLinearSystem{T, RType}) whe
     At = SchurJacobianHessian(SchurBlockJacobian{T, RType}(copy(J.data), copy(J.r), J.structure), ls.A.cond.on)
     ws = trial_workspace(ls.ws)
     reduced = ls.linsolver === :lsmr ? reduced_system(J, ws, static(:lsmr)) : ls.reduced
-    return QRSchurLinearSystem(At, zeros(length(ls.b)), ls.x, ws, reduced, ls.linsolver, ls.unit, ls.xr, ls.xe, ls.sr, ls.lambda, ls.scaling)
+    return QRSchurLinearSystem(At, ws, reduced, ls.linsolver, ls.unit, ls.xr, ls.xe, ls.sr)
 end
-DampedLinearSolve.sharex(ls::QRSchurLinearSystem, from) = ls.x === from.x ? ls :
-    QRSchurLinearSystem(ls.A, ls.b, from.x, ls.ws, ls.reduced, ls.linsolver, ls.unit, ls.xr, ls.xe, ls.sr, ls.lambda, ls.scaling)
 
 # The QR routes resolve a damping down to about eps² of the diagonal (as the Jacobian systems do); those that form
 # S = J̃ᵀJ̃ only to about eps (as Cholesky of the normal equations)
@@ -232,27 +227,26 @@ DampedLinearSolve.dampingfloor(ls::QRSchurLinearSystem{T, <:Any, <:Union{DenseNo
 # The diagonal of JᵀJ, the squared column norms of J (from the tables, once per linearization)
 DampedLinearSolve.getdiag!(d::AbstractVector, ls::QRSchurLinearSystem) = copyto!(d, colnorms2!(ls.A))
 
-scaling_of(ls::QRSchurLinearSystem) = isnothing(ls.scaling) ? ls.unit : ls.scaling
-
 # Conditioned (conditioning.jl), the elimination is of J S, the reduced problem's damping is λ·s_r·S_r² (its variables
-# are the scaled ones), and x = S y; unconditioned, with a unit scale
-function DampedLinearSolve.solve!(ls::QRSchurLinearSystem{T}, s::ReducedSym) where T
+# are the scaled ones), and x = S y; unconditioned, with a unit scale. The right-hand side is taken from the residual in
+# the tables, not from b (Jᵀr, by the contract).
+function DampedLinearSolve.solve!(x, ls::QRSchurLinearSystem{T}, b, s::ReducedSym, lambda::Float64, scaling) where T
+    checklengths(length(ls.unit), x, b, scaling)
+    lambda = max(lambda, 0.0)
+    sc = isnothing(scaling) ? ls.unit : scaling
     A = ls.A
     nr = A.J.structure.schur.nr
-    A.cond.on || return qr_schur_solve!(ls, s, UnitScale(length(ls.x)), view(scaling_of(ls), 1:nr))
-    sc = scaling_of(ls)
-    cs = prepare_scale!(A.cond, d -> copyto!(d, colnorms2!(A)), ls.lambda, sc, T)
+    A.cond.on || return qr_schur_solve!(x, ls, s, lambda, sc, UnitScale(length(x)), view(sc, 1:nr))
+    cs = prepare_scale!(A.cond, d -> copyto!(d, colnorms2!(A)), lambda, sc, T)
     @inbounds for i in 1:nr
         ls.sr[i] = sc[i] * (cs[i] * cs[i])
     end
-    return qr_schur_solve!(ls, s, cs, ls.sr)
+    return qr_schur_solve!(x, ls, s, lambda, sc, cs, ls.sr)
 end
-function qr_schur_solve!(ls::QRSchurLinearSystem, s::ReducedSym, cs::AbstractVector, s_r::AbstractVector)
+function qr_schur_solve!(x, ls::QRSchurLinearSystem, s::ReducedSym, lambda, sc, cs::AbstractVector, s_r::AbstractVector)
     J = ls.A.J
     jst = J.structure
     nr = jst.schur.nr
-    lambda = max(ls.lambda, 0.0)
-    sc = scaling_of(ls)
     # A failed block (non-finite; a rank-deficient one is reduced by its pseudo-inverse) is reported as the Schur
     # systems report an indefinite eliminated block
     reduce_qr!(ls.ws, J, view(sc, nr+1:length(sc)), lambda, cs) || return NotPositiveDefinite
@@ -262,19 +256,21 @@ function qr_schur_solve!(ls::QRSchurLinearSystem, s::ReducedSym, cs::AbstractVec
     # contract requires
     backsubstitute!(ls.xe, ls.xr, ls.ws)
     @inbounds for i in 1:nr
-        ls.x[i] = ls.xr[i]
+        x[i] = ls.xr[i]
     end
     @inbounds for i in eachindex(ls.xe)
-        ls.x[nr + i] = ls.xe[i]
+        x[nr + i] = ls.xe[i]
     end
-    unscale!(ls.x, cs)
-    all(isfinite, ls.x) || return NotPositiveDefinite
+    unscale!(x, cs)
+    all(isfinite, x) || return NotPositiveDefinite
     return status
 end
-DampedLinearSolve.solve!(ls::QRSchurLinearSystem, ::StaticSymbol{S}) where S = reducedmismatch(ls, S)
+DampedLinearSolve.solve!(x, ls::QRSchurLinearSystem, b, ::StaticSymbol{S}, lambda::Float64, scaling) where S = reducedmismatch(ls, S)
 @noinline reducedmismatch(ls, asked) = throw(ArgumentError("solve! was asked for linsolver = :$asked, but this QRSchurLinearSystem was built for linsolver = :$(ls.linsolver). A linear system must be solved with the linsolver it was built with."))
 reduced_solve!(ls, red, s::StaticSymbol{S}, lambda, s_r) where S = reducedmismatch(ls, S)
 
+# In each, the reduced system's solution is written into `ls.xr`. A QR or LSMR solve reads its right-hand side from r̃, not
+# from the vector b it is handed, so J̃ᵀr̃ is not formed and `ls.sr` stands in for it.
 # Dense: [J̃ r̃; √(λ s_r) 0] written into the undamped Jacobian system, whose QR of the whole matrix then gives R x_r = q
 function reduced_solve!(ls::QRSchurLinearSystem, red::DenseQRReduced, ::Union{StaticSymbol{:auto}, StaticSymbol{:qr}}, lambda, s_r)
     nr = length(ls.xr)
@@ -293,9 +289,7 @@ function reduced_solve!(ls::QRSchurLinearSystem, red::DenseQRReduced, ::Union{St
         Jm[mt + i, i] = sqrt(lambda * s_r[i])   # formed in Float64, narrowed to the system's element type
     end
     markstale!(A)
-    status = solve!(sys, static(:qr))
-    status == NotPositiveDefinite || copyto!(ls.xr, getx(sys))
-    return status
+    return solve!(ls.xr, sys, ls.sr, static(:qr), 0.0, nothing)
 end
 
 # Sparse J̃ and r̃, then the damped least-squares problem by SPQR, as for a sparse Jacobian
@@ -303,34 +297,26 @@ function reduced_solve!(ls::QRSchurLinearSystem, red::SparseQRReduced, ::Union{S
     reduced_jacobian!(red.Jt, red.rt, ls.ws)
     markstale!(getA(red.sys))
     copyto!(ls.sr, s_r)
-    dampen!(red.sys, lambda, ls.sr)
-    status = solve!(red.sys, static(:qr))
-    status == NotPositiveDefinite || copyto!(ls.xr, getx(red.sys))
-    return status
+    return solve!(ls.xr, red.sys, ls.sr, static(:qr), lambda, ls.sr)
 end
 
 # S = J̃ᵀJ̃ + λ diag(s_r) (upper triangle), then the dense Schur system's rule: Cholesky (NotPositiveDefinite if it
 # fails), or Bunch-Kaufman for :ldl
 function reduced_solve!(ls::QRSchurLinearSystem, red::DenseNormalReduced, s::Union{StaticSymbol{:cholesky}, StaticSymbol{:ldl}}, lambda, s_r)
     sys = red.sys
-    S, g = getA(sys), getb(sys)
-    reduced_normal_dense!(S, g, ls.ws)
+    S = getA(sys)
+    reduced_normal_dense!(S, red.g, ls.ws)
     @inbounds for i in eachindex(s_r)
         S[i, i] += lambda * s_r[i]
     end
     all(isfinite, S) || return NotPositiveDefinite
-    status = solve_reduced_dense!(sys, s)
-    status == NotPositiveDefinite || copyto!(ls.xr, getx(sys))   # an Indefinite solve has solved, too
-    return status
+    return solve_reduced_dense!(ls.xr, sys, red.g, s)
 end
 
-# Any other reduced system (LSMR's): damped by λ s_r and solved through the contract
+# Any other reduced system (LSMR's): solved with the damping λ s_r through the contract
 function reduced_solve!(ls::QRSchurLinearSystem, red::AbstractLinearSystem, s::StaticSymbol{:lsmr}, lambda, s_r)
     copyto!(ls.sr, s_r)
-    dampen!(red, lambda, ls.sr)
-    status = solve!(red, s)
-    status == NotPositiveDefinite || copyto!(ls.xr, getx(red))
-    return status
+    return solve!(ls.xr, red, ls.sr, s, lambda, ls.sr)
 end
 
 # Sparse S, then CHOLMOD Cholesky (NotPositiveDefinite if it fails), or LDLᵀ for :ldl: the sparse Schur system's rule

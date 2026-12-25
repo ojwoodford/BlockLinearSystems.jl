@@ -6,8 +6,10 @@ module DampedLinearSolveQREliminationTests
 
 using DampedLinearSolve, BlockLinearSystems, Krylov, SparseArrays, LinearAlgebra, Static, Random, Test
 using BlockLinearSystems: reduced_jacobian!   # internal: the kernels, withdrawn from the exports by EL6
-using DampedLinearSolve: dampen!, zero!, Success, NotPositiveDefinite, check_linear_system
-using DampedLinearSolve: getA, getb, getx, solve!
+using DampedLinearSolve: zero!, Success, NotPositiveDefinite, check_linear_system
+using DampedLinearSolve: getA, solve!
+include("fixtures/load.jl")
+using Main.SystemFixtures
 const SOO = DampedLinearSolve   # the contract the systems implement
 const QREXT = BlockLinearSystems   # the linear systems are the package's own (EL5)
 
@@ -117,9 +119,9 @@ end
 
 # A system linearized at x
 function tp3_system(p, ::Type{RT}, s, x) where RT
-    ls = QREXT.QRSchurLinearSystem(SchurBlockJacobian{Float64, RT}(p.jst), s)
-    zero!(ls)
-    JacobianFill((r, J, x) -> tp3_tables!(p, J, x))(getb(ls), getA(ls), x)
+    ls = Problem(QREXT.QRSchurLinearSystem(SchurBlockJacobian{Float64, RT}(p.jst), s))
+    zero!(ls.ls)
+    JacobianFill((r, J, x) -> tp3_tables!(p, J, x))(ls.b, getA(ls), x)
     return ls
 end
 
@@ -131,8 +133,8 @@ function tp3_schur(p, x)
     clen = st.coffsets[end] + Int(st.r_dims[st.entry_retained[end]]) * Int(st.e_dims[end]) - 1
     H = SchurBlockHessian(st, zeros(st.nr, st.nr), zeros(sum(abs2, st.e_dims)), zeros(clen))
     SOO.conformance_fill!(H, Jd' * Jd)
-    ls = SOO.makehessiansystem(H, static(:cholesky))
-    getb(ls) .= Jd' * rd
+    ls = Problem(SOO.makehessiansystem(H, static(:cholesky)))
+    ls.b .= Jd' * rd
     return ls, Jd, rd
 end
 
@@ -144,10 +146,10 @@ const TP3_110_RUN_BYTES_PER_THREAD = 48 * 1024
 tp3_threaded_run_ok(bytes) = bytes == 0 ||
     (VERSION < v"1.11" && Threads.nthreads() > 1 && bytes <= TP3_110_RUN_BYTES_PER_THREAD * Threads.nthreads())
 
-tp3_solve!(ls, s, lambda, scaling) = (dampen!(ls, lambda, scaling); solve!(ls, static(s)))
+tp3_solve!(ls, s, lambda, scaling) = (damp!(ls, lambda, scaling); solve!(ls, static(s)))
 # Allocations of one warm :qr solve, behind a function barrier (as TP1's tp1_allocations)
 # (a literal static(:qr): `static(s)` of a Symbol variable is a dynamic call, which allocates once)
-tp6_solve!(ls, lambda, scaling) = (dampen!(ls, lambda, scaling); solve!(ls, static(:qr)))
+tp6_solve!(ls, lambda, scaling) = (damp!(ls, lambda, scaling); solve!(ls, static(:qr)))
 tp6_allocations(ls, lambda, scaling) = (tp6_solve!(ls, lambda, scaling); Base.@allocations tp6_solve!(ls, lambda, scaling))
 tp6_fill_bytes(red, ws) = (reduced_jacobian!(red.Jt, red.rt, ws); @allocated reduced_jacobian!(red.Jt, red.rt, ws))
 
@@ -176,7 +178,7 @@ function tp3_scaled_problem(; seed = 1)
     return p
 end
 # (a literal static(:lsmr): `static(s)` of a Symbol variable is a dynamic call, which allocates)
-lp1_solve!(ls, lambda, scaling) = (dampen!(ls, lambda, scaling); solve!(ls, static(:lsmr)))
+lp1_solve!(ls, lambda, scaling) = (damp!(ls, lambda, scaling); solve!(ls, static(:lsmr)))
 lp1_bytes(ls, lambda, scaling) = (lp1_solve!(ls, lambda, scaling); @allocated lp1_solve!(ls, lambda, scaling))
 
 @testset "qrelimination.jl" begin
@@ -187,7 +189,7 @@ lp1_bytes(ls, lambda, scaling) = (lp1_solve!(ls, lambda, scaling); @allocated lp
         sc = 0.5 .+ rand(Xoshiro(3), p.lay.n)
         for s in TP3_SOLVERS[RT]
             ls = tp3_system(p, RT, s, x)
-            @test getb(ls) ≈ Jd' * rd rtol = 1e-12
+            @test ls.b ≈ Jd' * rd rtol = 1e-12
             @test SOO.quadform(getA(ls), x) ≈ norm(Jd * x)^2 rtol = 1e-12
             @test SOO.max_diag(getA(ls)) ≈ maximum(sum(abs2, Jd; dims = 1)) rtol = 1e-12
             for (lambda, scaling) in ((0.0, nothing), (0.3, nothing), (0.3, sc))
@@ -198,18 +200,18 @@ lp1_bytes(ls, lambda, scaling) = (lp1_solve!(ls, lambda, scaling); @allocated lp
                     # which solves the normal equations
                     @test a == Success
                     @test tp3_solve!(lsS, :cholesky, lambda, scaling) == Success
-                    @test norm(Jd' * (Jd * getx(ls) - rd)) <= (s === :lsmr ? 1e-6 : 1e-8) * norm(Jd' * rd)
+                    @test norm(Jd' * (Jd * ls.x - rd)) <= (s === :lsmr ? 1e-6 : 1e-8) * norm(Jd' * rd)
                     # (LSMR's is the least-norm step in its conditioned variables: along the block's null direction
                     # it differs, as it may)
-                    s === :lsmr || @test getx(ls) ≈ getx(lsS) rtol = 1e-10
+                    s === :lsmr || @test ls.x ≈ lsS.x rtol = 1e-10
                     continue
                 end
                 @test a == Success
                 @test tp3_solve!(lsS, :cholesky, lambda, scaling) == Success
                 xref = (Jd' * Jd + lambda * Diagonal(something(scaling, ones(p.lay.n)))) \ (Jd' * rd)
                 tol = s === :lsmr ? 1e-6 : 1e-10
-                @test getx(ls) ≈ getx(lsS) rtol = tol
-                @test getx(ls) ≈ xref rtol = tol
+                @test ls.x ≈ lsS.x rtol = tol
+                @test ls.x ≈ xref rtol = tol
             end
         end
     end
@@ -246,7 +248,7 @@ lp1_bytes(ls, lambda, scaling) = (lp1_solve!(ls, lambda, scaling); @allocated lp
         for (lambda, scaling) in ((0.0, nothing), (1e-8, nothing), (1e-4, nothing), (1e-8, d), (1e-4, d))
             @test tp3_solve!(lsq, :qr, lambda, scaling) == Success
             @test tp3_solve!(lsl, :lsmr, lambda, scaling) == Success
-            @test getx(lsl) ≈ getx(lsq) rtol = 1e-6
+            @test lsl.x ≈ lsq.x rtol = 1e-6
         end
         @test lp1_bytes(lsl, 1e-4, d) == 0
     end
@@ -274,24 +276,21 @@ lp1_bytes(ls, lambda, scaling) = (lp1_solve!(ls, lambda, scaling); @allocated lp
         x = 0.1 .* randn(Xoshiro(2), p.lay.n)
         ls = tp3_system(p, RT, :qr, x)
         @test SOO.isfinitesystem(ls)
-        dampen!(ls, 0.3)
+        damp!(ls, 0.3)
         @test_throws ArgumentError solve!(ls, static(:foo))        # not a reduced solver
         @test_throws ArgumentError solve!(ls, static(:cholesky))   # a reduced solver, but not the one it was built for
         getA(ls).J.data[1] = NaN
         @test !SOO.isfinitesystem(ls)
     end
 
-    @testset "The LSMR reduced system: damping without a scaling, and its operators' sizes" begin
+    @testset "The LSMR reduced system: its operators' sizes" begin
         p = TP3Problem(tp3_structure())
         x = 0.1 .* randn(Xoshiro(2), p.lay.n)
         ls = tp3_system(p, Matrix{Float64}, :lsmr, x)
         red = ls.reduced
-        @test dampen!(red, 0.5, ones(length(red.x))) === red && red.scaling !== nothing
-        @test dampen!(red, 0.25) === red
-        @test red.lambda == 0.25 && red.scaling === nothing
         KE = Base.get_extension(BlockLinearSystems, :KrylovExt)
         A = KE.AugmentedOperator(red)
-        nr, mt = length(red.x), red.mt
+        nr, mt = length(red.sqd), red.mt
         @test size(A) == (mt + nr, nr) && size(A, 1) == mt + nr && size(A, 2) == nr
         @test size(A') == (nr, mt + nr) && size(A', 1) == nr && size(A', 2) == mt + nr
         N = KE.BlockJacobi(red)
