@@ -111,7 +111,7 @@ end
 module FrontDoorSolveTests
 
 using Test, BlockLinearSystems, Random, SparseArrays, LinearAlgebra
-using DampedLinearSolve: makehessiansystem, makejacobiansystem, dampen!, solve!, getb, getx, Success
+using DampedLinearSolve: makehessiansystem, makejacobiansystem, solve!, Success
 using BlockLinearSystems: retained_block, eliminated_block, coupling_block, coupling_entry, table_residual_block
 include(joinpath(@__DIR__, "fixtures", "load.jl"))
 using Main.SchurFixtures, Main.QRFixtures, Main.DescriptionFixtures
@@ -151,10 +151,9 @@ end
 
 function solve_hessian(H, b, lambda, scaling)
     ls = makehessiansystem(H, :auto)
-    getb(ls) .= b
-    dampen!(ls, lambda, scaling)
-    @test solve!(ls, :auto) == Success
-    return copy(getx(ls))
+    x = zeros(length(b))
+    @test solve!(x, ls, b, :auto, lambda, scaling) == Success
+    return x
 end
 
 @testset "A whole solve through the front door equals today's route (EL3)" begin
@@ -229,10 +228,9 @@ end
         for lambda in (0.0, 0.3)
             xs = map((J, J0)) do JJ
                 ls = makejacobiansystem(JJ, n, :auto)
-                getb(ls) .= g
-                dampen!(ls, lambda, scaling)
-                @test solve!(ls, :auto) == Success
-                copy(getx(ls))
+                x = zeros(n)
+                @test solve!(x, ls, g, :auto, lambda, scaling) == Success
+                x
             end
             @test xs[1] == xs[2]
         end

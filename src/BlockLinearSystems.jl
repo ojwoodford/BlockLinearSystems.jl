@@ -5,7 +5,7 @@ using SIRBSDispatch: sirbsdispatch
 # The linear-system contract of DampedLinearSolve, implemented for the Schur-complement systems of a SchurBlockHessian
 # and the QR-eliminated systems of a SchurBlockJacobian. Its own zero! and copy_structure are used qualified.
 import DampedLinearSolve
-import DampedLinearSolve: AbstractLinearSystem, solve!, dampen!, sharex, getA, getb, getx, getJ, getr, markstale!, SolveStatus, Success, NotPositiveDefinite, Indefinite, makehessiansystem, max_diag
+import DampedLinearSolve: AbstractLinearSystem, solve!, getA, getJ, getr, markstale!, SolveStatus, Success, NotPositiveDefinite, Indefinite, makehessiansystem, max_diag
 import LDLFactorizations
 import LDLFactorizations: ldl_analyze, ldl_factorize!, factorized
 using PrecompileTools: @compile_workload

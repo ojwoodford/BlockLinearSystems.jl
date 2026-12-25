@@ -35,7 +35,7 @@ function precompile_jacobian(::Type{R}) where R
     n = sum(sizes)
     for s in (:auto, :cholesky)
         ls = DampedLinearSolve.makejacobiansystem(J, n, s)
-        DampedLinearSolve.gradient!(getb(ls), getA(ls))
+        DampedLinearSolve.gradient!(DampedLinearSolve.zerovector(ls), getA(ls))
         markstale!(getA(ls))
         precompile_solve(ls, n, s)
     end
@@ -43,15 +43,13 @@ function precompile_jacobian(::Type{R}) where R
 end
 # The calls an optimizer makes on a system during one iteration and its trial
 function precompile_solve(ls, n, s = :auto)
-    getb(ls) .= 1.0
+    b, x = ones(n), DampedLinearSolve.zerovector(ls)
     trial = DampedLinearSolve.copy_structure(ls)
-    for sys in (ls, sharex(trial, ls))
-        dampen!(sys, 0.1)
-        solve!(sys, s)
-        dampen!(sys, 0.1, ones(n))
-        solve!(sys, static(s))
+    for sys in (ls, trial)
+        solve!(x, sys, b, s, 0.1)
+        solve!(x, sys, b, static(s), 0.1, ones(n))
         max_diag(sys); DampedLinearSolve.dampingfloor(sys)
-        DampedLinearSolve.quadratic_model_change(sys, getx(sys))
+        DampedLinearSolve.quadratic_model_change(sys, b, x)
         DampedLinearSolve.zero!(sys)
     end
     return nothing

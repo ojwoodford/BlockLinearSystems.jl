@@ -8,7 +8,7 @@ using Test, Random, LinearAlgebra, SparseArrays, Static
 using DampedLinearSolve, BlockLinearSystems, Krylov
 using DampedLinearSolve: Success, NotPositiveDefinite
 include("fixtures/load.jl")
-using Main.SchurFixtures, Main.QRFixtures
+using Main.SchurFixtures, Main.QRFixtures, Main.SystemFixtures
 const BLS = BlockLinearSystems
 
 const CHOLMOD32 = Float32 <: SparseArrays.CHOLMOD.VTypes
@@ -26,10 +26,9 @@ function cd_hessian(kind, p, T)
 end
 # The Schur system of H, conditioned (as makehessiansystem builds it) or not (the internal switch)
 function cd_schur(H::SchurBlockHessian{T}, b; condition = true) where T
-    n = length(b)
-    ls = H.R isa Matrix ? BLS.DenseSchurLinearSystem(H, copy(b), zeros(n); condition) :
-        BLS.SparseSchurLinearSystem(H, copy(b), zeros(n); pattern = H.pattern, cholmod = BLS.reduced_cholmod(T), condition)
-    return ls
+    ls = H.R isa Matrix ? BLS.DenseSchurLinearSystem(H; condition) :
+        BLS.SparseSchurLinearSystem(H; pattern = H.pattern, cholmod = BLS.reduced_cholmod(T), condition)
+    return Problem(ls, copy(b))
 end
 cd_hsolvers(kind, T) = kind === :dense || T === Float64 || CHOLMOD32 ? (:auto, :cholesky, :ldl) : (:ldl,)
 # The problem with its variables rescaled by D: D H D and D b, so that the diagonal spans 1e-12 to 1e12
@@ -56,40 +55,39 @@ end
             md = max_diag(on)
             Rcopy, Ecopy, Ccopy = copy(H.R isa Matrix ? H.R : H.R.data), copy(H.E_data), copy(H.C_data)
             for (λ, sc) in ((0.0, nothing), (1e-3 * md, nothing), (0.3, abs.(diag(p.H))))
-                dampen!(on, λ, sc); dampen!(off, λ, sc)
+                damp!(on, λ, sc); damp!(off, λ, sc)
                 @test solve!(on, s) == Success && solve!(off, s) == Success
                 # Powers of two commute with every operation of the reduction and the reduced solve, so on and off agree
                 # to rounding: not bit for bit, since the compiled kernels may round differently from one solve to the
                 # other (in Float32 also the reduced system's own DampedLinearSolve conditioning, from the scaled
                 # reduced diagonal, may differ through the scale's 1e-12, hence the wider tolerance)
-                @test getx(on) ≈ getx(off) rtol = (T === Float64 ? n * eps(T) : 16 * n * eps(T) * cond(p.H))
+                @test on.x ≈ off.x rtol = (T === Float64 ? n * eps(T) : 16 * n * eps(T) * cond(p.H))
                 ref = reference_solve(p, λ, isnothing(sc) ? ones(n) : sc)
-                @test norm(getx(on) - ref) / norm(ref) <= 16 * n * eps(T) * cond(p.H + λ * (isnothing(sc) ? I : Diagonal(sc)))
+                @test norm(on.x - ref) / norm(ref) <= 16 * n * eps(T) * cond(p.H + λ * (isnothing(sc) ? I : Diagonal(sc)))
             end
             # H as filled
             @test (H.R isa Matrix ? H.R : H.R.data) == Rcopy && H.E_data == Ecopy && H.C_data == Ccopy
             # The scale: computed once per fill, from the first solve's damping; recomputed (SP-D9's band) when the damping
             # has moved far, and the earlier damping's x is then the same again
             on = cd_schur(H, p.b)
-            dampen!(on, 0.0); @test solve!(on, s) == Success; x0 = copy(getx(on)); s0 = copy(on.cond.s)
+            damp!(on, 0.0); @test solve!(on, s) == Success; x0 = copy(on.x); s0 = copy(on.cond.s)
             @test !on.cond.stale && on.cond.nrescale == 0
-            dampen!(on, 1e-2 * md); @test solve!(on, s) == Success
+            damp!(on, 1e-2 * md); @test solve!(on, s) == Success
             @test on.cond.s == s0 && on.cond.nrescale == 0         # within the band: the same scale
-            dampen!(on, 1e16 * md); @test solve!(on, s) == Success
+            damp!(on, 1e16 * md); @test solve!(on, s) == Success
             @test on.cond.nrescale == 1 && on.cond.s != s0
-            dampen!(on, 0.0); @test solve!(on, s) == Success
-            @test on.cond.nrescale == 2 && on.cond.s == s0 && getx(on) == x0
+            damp!(on, 0.0); @test solve!(on, s) == Success
+            @test on.cond.nrescale == 2 && on.cond.s == s0 && on.x == x0
             # The small-step limit: as λ grows, x·λ tends to b in the original variables (Levenberg damping); with
             # uniform damping in the scaled variables it would tend to S²b
-            dampen!(on, 1e12 * md); @test solve!(on, s) == Success
-            @test dirdev(getx(on), p.b) <= (T === Float64 ? 1e-6 : 1e-3)
+            damp!(on, 1e12 * md); @test solve!(on, s) == Success
+            @test dirdev(on.x, p.b) <= (T === Float64 ? 1e-6 : 1e-3)
             # Zero allocation (the sparse :auto and :cholesky allocate inside CHOLMOD, rules.md 21)
-            dampen!(on, 0.3)
+            damp!(on, 0.3)
             (kind === :dense || s === :ldl) && @test cd_allocs(on, static(s)) == 0
-            # A copy_structure copy has its own scale; a sharex form shares it
+            # A copy_structure copy has its own scale
             t = DampedLinearSolve.copy_structure(on)
             @test t.cond !== on.cond && t.cond.on && t.cond.stale
-            @test DampedLinearSolve.sharex(t, on).cond === t.cond
         end
     end
     # A variable scale that spans 1e-6 to 1e6 (the diagonal, 1e-12 to 1e12): in Float32 the conditioned solve meets the
@@ -100,9 +98,9 @@ end
     for kind in (:dense, :sparse), s in cd_hsolvers(kind, Float32)
         @testset "badly scaled, $kind, :$s" begin
             ref = reference_solve(q, 0.0, ones(n))
-            err(ls) = norm(D .* (getx(ls) - ref)) / norm(D .* ref)
+            err(ls) = norm(D .* (ls.x - ref)) / norm(D .* ref)
             on = cd_schur(cd_hessian(kind, q, Float32), q.b)
-            dampen!(on, 0.0)
+            damp!(on, 0.0)
             @test solve!(on, s) == Success
             @test err(on) <= 16 * n * eps(Float32) * cond(p.H)
             # Unconditioned, the Float32 elimination of the same matrix: observed to succeed with the same error (its
@@ -110,7 +108,7 @@ end
             # or, sparse, CHOLMOD and LDLᵀ without pivoting are unaffected by the scale), so this matrix, whose entries
             # stay well inside Float32's range, does not need it: what is observed is asserted
             off = cd_schur(cd_hessian(kind, q, Float32), q.b; condition = false)
-            dampen!(off, 0.0)
+            damp!(off, 0.0)
             @test solve!(off, s) == Success
             @test err(off) <= 16 * n * eps(Float32) * cond(p.H)
         end
@@ -119,12 +117,12 @@ end
     for kind in (:dense, :sparse), s in cd_hsolvers(kind, Float32)
         H = cd_hessian(kind, p, Float32)
         ls = cd_schur(H, p.b)
-        dense = makehessiansystem(Float32.(DampedLinearSolve.conformance_matrix(H)), s === :ldl ? :ldl : :cholesky)
-        getb(dense) .= p.b
+        dense = Problem(makehessiansystem(Float32.(DampedLinearSolve.conformance_matrix(H)), s === :ldl ? :ldl : :cholesky))
+        dense.b .= p.b
         for λ in (0.0, 0.3)
-            dampen!(ls, λ); dampen!(dense, λ)
+            damp!(ls, λ); damp!(dense, λ)
             @test solve!(ls, s) == Success && solve!(dense, s === :ldl ? :ldl : :cholesky) == Success
-            @test getx(ls) ≈ getx(dense) rtol = 16 * length(p.b) * eps(Float32) * cond(p.H)
+            @test ls.x ≈ dense.x rtol = 16 * length(p.b) * eps(Float32) * cond(p.H)
         end
     end
 end
@@ -137,8 +135,8 @@ function cd_jacobian(p, ::Type{T}, ::Type{R}) where {T, R}
     return SchurBlockJacobian{T, R}(T.(p.J.data), Float64.(p.J.r), p.J.structure)
 end
 function cd_qr(J, s; condition = true)
-    ls = BLS.QRSchurLinearSystem(J, s; condition)
-    gradient!(getb(ls), getA(ls)); markstale!(getA(ls))
+    ls = Problem(BLS.QRSchurLinearSystem(J, s; condition))
+    gradient!(ls.b, getA(ls)); markstale!(getA(ls))
     return ls
 end
 # The same problem with its columns scaled by D (from 1e-6 to 1e6): each table's columns, and the dense J
@@ -179,32 +177,32 @@ cd_jref(Jf, r, λ, sc) = (A = Jf' * Jf + λ * (isnothing(sc) ? I : Diagonal(sc))
             md = max_diag(on)
             data, r = copy(J.data), copy(J.r)
             for (λ, sc) in ((0.0, nothing), (1e-3 * md, nothing), (0.3, vec(sum(abs2, Jf; dims = 1))))
-                dampen!(on, λ, sc); dampen!(off, λ, sc)
+                damp!(on, λ, sc); damp!(off, λ, sc)
                 st = solve!(on, s)
                 @test st in (Success, Indefinite) && solve!(off, s) == st
                 # Householder QR commutes exactly with a power-of-two column scaling, so on and off agree exactly in
                 # Float64 (the reduced solvers condition the reduced system again, to the same net scale)
-                T === Float64 ? (@test getx(on) == getx(off)) : (@test getx(on) ≈ getx(off) rtol = 1e-3)
+                T === Float64 ? (@test on.x == off.x) : (@test on.x ≈ off.x rtol = 1e-3)
                 ref, κ = cd_jref(Jf, Float64.(p.rf), λ, sc)
-                @test norm(getx(on) - ref) / norm(ref) <= 16 * n * eps(T) * κ
+                @test norm(on.x - ref) / norm(ref) <= 16 * n * eps(T) * κ
             end
             @test J.data == data && J.r == r                 # J and r as filled
             # The scale, as on the Hessian side; markstale! invalidates it
             markstale!(getA(on)); @test getA(on).cond.stale
-            dampen!(on, 0.0); @test solve!(on, s) == Success; x0 = copy(getx(on)); s0 = copy(getA(on).cond.s)
-            dampen!(on, 1e16 * md); @test solve!(on, s) in (Success, Indefinite)
+            damp!(on, 0.0); @test solve!(on, s) == Success; x0 = copy(on.x); s0 = copy(getA(on).cond.s)
+            damp!(on, 1e16 * md); @test solve!(on, s) in (Success, Indefinite)
             @test getA(on).cond.nrescale == 1
-            dampen!(on, 0.0); @test solve!(on, s) == Success
-            @test getA(on).cond.s == s0 && getx(on) == x0
+            damp!(on, 0.0); @test solve!(on, s) == Success
+            @test getA(on).cond.s == s0 && on.x == x0
             # The small-step limit, in the original variables. In Float32 the elimination is a Float32 QR, which loses the
             # heavily damped step's direction (decision 15's documented limit; observed on the bundle adjustment at
             # 1e12·max_diag, unrefined: 0.073 on Julia 1.10 and 0.103 on 1.13 with the dense reduced QR, 0.073 and 0.095
             # with the reduced normal equations): conditioning does not change it (off gives the same)
-            dampen!(on, 1e12 * md); dampen!(off, 1e12 * md)
+            damp!(on, 1e12 * md); damp!(off, 1e12 * md)
             @test solve!(on, s) == Success && solve!(off, s) == Success
-            @test dirdev(getx(on), getb(on)) <= (T === Float64 ? 1e-6 : 0.15)
-            T === Float32 && @test dirdev(getx(on), getb(on)) ≈ dirdev(getx(off), getb(off)) rtol = 1e-2
-            dampen!(on, 0.3)
+            @test dirdev(on.x, on.b) <= (T === Float64 ? 1e-6 : 0.15)
+            T === Float32 && @test dirdev(on.x, on.b) ≈ dirdev(off.x, off.b) rtol = 1e-2
+            damp!(on, 0.3)
             R <: Matrix && @test cd_allocs(on, static(s)) == 0
             t = DampedLinearSolve.copy_structure(on)
             @test getA(t).cond !== getA(on).cond && getA(t).cond.on
@@ -224,17 +222,17 @@ cd_jref(Jf, r, λ, sc) = (A = Jf' * Jf + λ * (isnothing(sc) ? I : Diagonal(sc))
             Jf = Float64.(Float32.(Jd))
             ref = (Jf' * Jf) \ (Jf' * Float64.(p.rf))
             on = cd_qr(J, s)
-            dampen!(on, 0.0)
+            damp!(on, 0.0)
             @test solve!(on, s) in (Success, Indefinite)
-            relerr_on = norm(D .* (getx(on) - ref)) / norm(D .* ref)
+            relerr_on = norm(D .* (on.x - ref)) / norm(D .* ref)
             κ = cond(Float64.(Float32.(p.Jf))' * Float64.(Float32.(p.Jf)))
             @test relerr_on <= 16 * n * eps(Float32) * κ
             # Unconditioned: observed to succeed with the same error, as on the Hessian side (Householder QR commutes with
             # the column scaling, and its rank test is relative to each column)
             off = cd_qr(J, s; condition = false)
-            dampen!(off, 0.0)
+            damp!(off, 0.0)
             @test solve!(off, s) in (Success, Indefinite)
-            @test norm(D .* (getx(off) - ref)) / norm(D .* ref) <= 16 * n * eps(Float32) * κ
+            @test norm(D .* (off.x - ref)) / norm(D .* ref) <= 16 * n * eps(Float32) * κ
         end
     end
 end

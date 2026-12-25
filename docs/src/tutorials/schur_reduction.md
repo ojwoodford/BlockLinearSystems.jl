@@ -98,20 +98,19 @@ v, w = randn(rng, n), randn(rng, n)
 dot(v, Hs, v) ≈ dot(v, H * v) && dot(v, Hs, w) ≈ dot(v, H * w)
 ```
 
-Solve `(H + λ diag(s)) x = b` through the contract: build the system from the prototype, set its right-hand side,
-damp it and solve. `scaling` is the damping diagonal itself (for Marquardt scaling, `abs.(diag(H))`):
+Solve `(H + λ diag(s)) x = b` through the contract: build the system from the prototype, and give the solve
+its right-hand side and damping. `scaling` is the damping diagonal itself (for Marquardt scaling, `abs.(diag(H))`):
 
 ```@example schur
 ls = makehessiansystem(Hs, :auto)
-getb(ls) .= b
+x = zeros(n)
 lambda = 0.1
-dampen!(ls, lambda, ones(n))
-solve!(ls, :auto)
+solve!(x, ls, b, :auto, lambda, ones(n))
 ```
 
 ```@example schur
 x_full = (H + lambda * I) \ b                  # reference: solve the whole system
-norm(getx(ls) - x_full) / norm(x_full)
+norm(x - x_full) / norm(x_full)
 ```
 
 `getA(ls)` is the `SchurBlockHessian` the system reads: refill it (after `zero!`) and solve again for the next

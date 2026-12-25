@@ -105,15 +105,15 @@ size(Jd)
 ```
 
 Solve through DampedLinearSolve's contract: build the system from the prototype (it reads `J` in place), compute
-its gradient `Jᵀr` and mark the tables as new, damp and solve. With `λ = 0` this is plain least squares:
+its gradient `Jᵀr`, mark the tables as new, and solve, with the damping an argument of the solve. With `λ = 0` this is plain least squares:
 
 ```@example qr
 ls = makejacobiansystem(J, n, :qr)              # a dense QR of the reduced Jacobian
-DampedLinearSolve.gradient!(getb(ls), getA(ls))
+g, x = zeros(n), zeros(n)
+gradient!(g, getA(ls))
 markstale!(getA(ls))
-dampen!(ls, 0.0, ones(n))
-solve!(ls, :qr)
-norm(getx(ls) - Jd \ rd) / norm(Jd \ rd)        # against a dense least-squares solve
+solve!(x, ls, g, :qr)
+norm(x - Jd \ rd) / norm(Jd \ rd)        # against a dense least-squares solve
 ```
 
 ## The same problem by the Schur complement
@@ -137,10 +137,10 @@ end
 
 lambda, s = 0.1, diag(H)
 lh = makehessiansystem(Hs, :cholesky)
-getb(lh) .= b
-dampen!(lh, lambda, s); solve!(lh, :cholesky)
-dampen!(ls, lambda, s); solve!(ls, :qr)
-norm(getx(ls) - getx(lh)) / norm(getx(lh))
+xh = zeros(n)
+solve!(xh, lh, b, :cholesky, lambda, s)
+solve!(x, ls, g, :qr, lambda, s)
+norm(x - xh) / norm(xh)
 ```
 
 ## Solving the reduced problem
@@ -161,9 +161,10 @@ the same for both. `linsolver` then chooses how the reduced problem is solved:
 ```@example qr
 Js = SchurBlockJacobian{Float64, SparseMatrixCSC{Float64, Int}}(copy(J.data), copy(J.r), jst)   # the same tables, sparse J̃
 lss = makejacobiansystem(Js, n, :qr)
-DampedLinearSolve.gradient!(getb(lss), getA(lss)); markstale!(getA(lss))
-dampen!(lss, lambda, s); solve!(lss, :qr)
-norm(getx(lss) - getx(ls)) / norm(getx(ls))
+xs = zeros(n)
+gradient!(g, getA(lss)); markstale!(getA(lss))
+solve!(xs, lss, g, :qr, lambda, s)
+norm(xs - x) / norm(x)
 ```
 
 ## Which to use
