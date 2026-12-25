@@ -128,7 +128,7 @@ function SparseSchurLinearSystem(
     # `hasproperty` on a NamedTuple is resolved at compile time.
     # CHOLMOD only where it offers T (`cholmod`): a Float32 system without it is solved by LDLᵀ only
     S_chol = cholmod ? SparseArrays.CHOLMOD.Sparse(Symmetric(S, :U)) : nothing
-    S_factor = !cholmod ? nothing : hasproperty(pattern, :S_factor) ? pattern.S_factor : SparseArrays.CHOLMOD.analyze(S_chol)
+    S_factor = !cholmod ? nothing : hasproperty(pattern, :S_factor) ? pattern.S_factor : analyzecholesky(S_chol)
     S_factor_ldl = ldl_analyze(Symmetric(S, :U))
 
     g_S = zeros(nr)
