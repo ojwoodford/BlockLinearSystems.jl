@@ -186,3 +186,7 @@ against the contract run on them; nothing else has to be loaded.
 Passing a `SchurBlockHessian` as the Hessian prototype selects elimination; there is no option to set.
 Whether the reduced system is dense or sparse follows the storage of `R` (a `Matrix` or a `SparseBlockLinearSystem`),
 and `linsolver` names the solver applied to the reduced system (`:auto`, `:cholesky` or `:ldl`).
+
+## Use of AI
+
+Much of this package's code and documentation was written with Claude Code, and reviewed by the maintainer.
