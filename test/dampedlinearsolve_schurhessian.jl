@@ -649,6 +649,10 @@ end
         @test isnothing(DampedLinearSolve.checkhessian(to_float32(H), n))
         @test_throws ArgumentError DampedLinearSolve.checkhessian(SchurBlockHessian(H.structure, H.R isa Matrix ? Float16.(H.R) : H.R, Float16.(H.E_data), Float16.(H.C_data)), n)
         @test DampedLinearSolve.structurekey(H) == (typeof(H), H.structure)
+        # The lengths of a solve's vectors
+        ls, x, b = makehessiansystem(H, :auto), zeros(n), zeros(n)
+        @test_throws DimensionMismatch("The system has $n variables, but x has length $(n - 1), b $n.") solve!(zeros(n - 1), ls, b, :auto)
+        @test_throws DimensionMismatch("The system has $n variables, but x has length $n, b $n and the scaling $(n + 1).") solve!(x, ls, b, :auto, 0.1, ones(n + 1))
     end
 
     # A singular S fails the sparse system's LDLᵀ, alone (:ldl) and as the fallback of a failed Cholesky (:auto)
